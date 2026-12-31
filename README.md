@@ -1,5 +1,7 @@
 # Tricorder 0.7
 
+**Disclaimer** — Tricorder is an independent project inspired by *Star Trek*. It is not affiliated with, sponsored by, or endorsed by CBS.
+
 Native SwiftUI instruments for iPhone and iPad running iOS 17 or later. Open Tricorder.xcodeproj in Xcode 16 or later, select your signing team and physical iPhone, and press Command-R. The macOS build uses generated data marked DEMO. No package dependencies are required.
 
 | Tab | Readout | History |
@@ -73,6 +75,10 @@ These layouts use generated readings.
 
 ![Point cloud demo](Previews/PointCloud.png)
 
+## License
+
+Tricorder’s source code is licensed under the [GNU General Public License, version 3 only](LICENSE) (`GPL-3.0-only`). If you distribute a modified version, you must license it under GPLv3 and make the corresponding source code available to recipients.
+
 ## Typography
 
-The console uses [Antonio](https://github.com/google/fonts/tree/main/ofl/antonio) Regular. The app bundles the font and its [SIL Open Font License](Tricorder/Fonts/Antonio-OFL.txt) for offline use. Help and error messages use the system font.
+The console uses [Antonio](https://github.com/google/fonts/tree/main/ofl/antonio) Regular. The font remains under the [SIL Open Font License 1.1](Tricorder/Fonts/Antonio-OFL.txt). The app bundles the font and its license for offline use. Help and error messages use the system font.
