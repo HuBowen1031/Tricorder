@@ -6,12 +6,14 @@ struct PointCloudView: View {
     let rotation: DepthRotation
     let marks: [DepthMap.Hit]
     @Binding var pose: CloudPose
+    var asynchronous = true
+    var onPoseChange: (CloudPose) -> Void = { _ in }
     @GestureState private var drag = CGSize.zero
     @GestureState private var pinch: CGFloat = 1
 
     var body: some View {
         let current = pose.adjusted(dx: drag.width, dy: drag.height, magnification: pinch)
-        Canvas(rendersAsynchronously: true) { context, size in
+        Canvas(rendersAsynchronously: asynchronous) { context, size in
             guard size.width > 1, size.height > 1 else { return }
             let projection = CloudProjection(cloud, rotation: rotation, pose: current, size: size)
             if projection.eye != .zero { grid(&context, projection) }
@@ -36,6 +38,7 @@ struct PointCloudView: View {
         .simultaneousGesture(MagnifyGesture()
             .updating($pinch) { value, state, _ in state = value.magnification }
             .onEnded { value in pose = pose.adjusted(magnification: value.magnification) })
+        .onChange(of: current, initial: true) { _, value in onPoseChange(value) }
         .accessibilityElement()
         .accessibilityLabel("Point cloud, \(cloud.points.count) points")
         .accessibilityAdjustableAction { direction in

@@ -47,6 +47,7 @@ struct PointCloud {
 }
 
 struct CloudPose: Equatable {
+    static let zoomRange: ClosedRange<Float> = 0.35...8
     var yaw: Float = 0
     var pitch: Float = 0
     var zoom: Float = 1
@@ -57,7 +58,7 @@ struct CloudPose: Equatable {
         var value = self
         value.yaw = (yaw - Float(dx) * 0.012).truncatingRemainder(dividingBy: 2 * .pi)
         value.pitch = max(-1.55, min(1.55, pitch + Float(dy) * 0.012))
-        value.zoom = max(0.35, min(8, zoom * Float(magnification)))
+        value.zoom = max(Self.zoomRange.lowerBound, min(Self.zoomRange.upperBound, zoom * Float(magnification)))
         return value
     }
 }

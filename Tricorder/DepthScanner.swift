@@ -14,6 +14,14 @@ final class DepthScanner: ObservableObject {
     @Published private(set) var issue: String?
     @Published private(set) var marks: [CGPoint] = []
     @Published private(set) var hint: String?
+    @Published private(set) var hasCameraControl = false
+    @Published var pose = CloudPose() {
+        didSet {
+            #if os(iOS)
+            if oldValue.zoom != pose.zoom { receiver?.setZoom(pose.zoom) }
+            #endif
+        }
+    }
     let demo: Bool
     private var active = false
     private var generation = 0
@@ -54,20 +62,35 @@ final class DepthScanner: ObservableObject {
         hint = nil
     }
 
+    // The purple bar still opens a held scan. The system picker needs the
+    // capture session to stay running or all hardware controls disappear.
     func switchView() {
-        if showingCloud {
-            showingCloud = false
-            cloud = nil
-            #if os(iOS)
-            receiver?.useMapOnly()
-            #endif
-            return
+        if !showingCloud {
+            guard let map, map.hasReturns else { return }
+            if !frozen { toggleFreeze() }
         }
-        guard let map, let snapshot = PointCloud(map) else { return }
-        if !frozen { toggleFreeze() }
+        setCloud(!showingCloud)
+    }
+
+    func selectLiveView(cloud: Bool) {
+        guard active, !frozen, cloud != showingCloud else { return }
+        clear()
+        setCloud(cloud)
+    }
+
+    private func setCloud(_ enabled: Bool) {
+        showingCloud = enabled
+        cloud = enabled ? map.flatMap(PointCloud.init) : nil
         hint = nil
-        cloud = snapshot
-        showingCloud = true
+        pose = CloudPose(pivot: cloud?.orbitDepth)
+        #if os(iOS)
+        receiver?.setCloud(enabled)
+        #endif
+    }
+
+    func zoomLiveCloud(to value: Float) {
+        guard active, !frozen, showingCloud, value.isFinite else { return }
+        pose.zoom = min(CloudPose.zoomRange.upperBound, max(CloudPose.zoomRange.lowerBound, value))
     }
 
     func toggleFreeze() {
@@ -92,12 +115,16 @@ final class DepthScanner: ObservableObject {
     func accept(_ map: DepthMap, cloud: PointCloud?) {
         guard active, !frozen else { return }
         self.map = map
-        if showingCloud { self.cloud = cloud }
+        if showingCloud {
+            self.cloud = cloud
+            if pose.pivot == nil, let cloud { pose.pivot = cloud.orbitDepth }
+        }
         if acquiring { acquiring = false }
     }
 
     private func stop() {
         generation += 1
+        if hasCameraControl { hasCameraControl = false }
         acquiring = false
         timeout?.cancel()
         timeout = nil
@@ -140,7 +167,7 @@ final class DepthScanner: ObservableObject {
         var delivered = 0
         var firstCloudTime = 0.0
         #endif
-        let receiver = DepthReceiver(buildCloud: showingCloud) { [weak self] result in
+        let receiver = DepthReceiver(buildCloud: showingCloud, zoom: pose.zoom) { [weak self] result in
             guard let self, self.generation == token else { return }
             switch result {
             case .frame(let map, let cloud):
@@ -155,6 +182,13 @@ final class DepthScanner: ObservableObject {
                     }
                 }
                 #endif
+            case .cameraControl: self.hasCameraControl = true
+            case .view(let cloud):
+                self.selectLiveView(cloud: cloud)
+                #if DEBUG
+                print("LiDAR: hardware view", cloud ? "3D" : "2D")
+                #endif
+            case .zoom(let value): self.zoomLiveCloud(to: value)
             case .failure(let message): self.fail(message)
             }
         }
@@ -184,6 +218,9 @@ final class DepthScanner: ObservableObject {
 private final class DepthReceiver: NSObject, AVCaptureDepthDataOutputDelegate {
     enum Output {
         case frame(DepthMap, PointCloud?)
+        case cameraControl
+        case view(Bool)
+        case zoom(Float)
         case failure(String)
     }
 
@@ -193,18 +230,38 @@ private final class DepthReceiver: NSObject, AVCaptureDepthDataOutputDelegate {
     private let deliver: @MainActor (Output) -> Void
     private let pending = DispatchSemaphore(value: 1)
     private var buildCloud: Bool
+    private let initialZoom: Float
     private var lastTime = -Double.infinity
     #if DEBUG
     private var hadReturns: Bool?
     #endif
 
-    init(buildCloud: Bool, deliver: @escaping @MainActor (Output) -> Void) {
+    init(buildCloud: Bool, zoom: Float, deliver: @escaping @MainActor (Output) -> Void) {
         self.buildCloud = buildCloud
+        self.initialZoom = zoom
         self.deliver = deliver
     }
 
-    func useMapOnly() {
-        Self.queue.async { [self] in buildCloud = false }
+    func setCloud(_ enabled: Bool) {
+        Self.queue.async { [self] in
+            buildCloud = enabled
+            if #available(iOS 18, *) {
+                for control in session.controls {
+                    (control as? AVCaptureIndexPicker)?.selectedIndex = enabled ? 1 : 0
+                    (control as? AVCaptureSlider)?.isEnabled = enabled
+                }
+            }
+        }
+    }
+
+    func setZoom(_ zoom: Float) {
+        if #available(iOS 18, *) {
+            Self.queue.async { [self] in
+                for case let slider as AVCaptureSlider in session.controls where slider.value != zoom {
+                    slider.value = zoom
+                }
+            }
+        }
     }
 
     func start() {
@@ -220,6 +277,9 @@ private final class DepthReceiver: NSObject, AVCaptureDepthDataOutputDelegate {
 
     func stop() {
         Self.queue.async { [self] in
+            if #available(iOS 18, *), session.supportsControls {
+                session.setControlsDelegate(nil, queue: nil)
+            }
             output.setDelegate(nil, callbackQueue: nil)
             session.stopRunning()
         }
@@ -270,6 +330,7 @@ private final class DepthReceiver: NSObject, AVCaptureDepthDataOutputDelegate {
         guard let connection = output.connection(with: .depthData) else { throw CaptureError.connection }
         if connection.isVideoRotationAngleSupported(0) { connection.videoRotationAngle = 0 }
         connection.isEnabled = true
+        if #available(iOS 18, *), session.supportsControls { configureControls() }
     }
 
     func depthDataOutput(_ output: AVCaptureDepthDataOutput, didOutput data: AVDepthData,
@@ -332,5 +393,42 @@ private final class DepthReceiver: NSObject, AVCaptureDepthDataOutputDelegate {
         return result
     }
 
+}
+
+@available(iOS 18, *)
+extension DepthReceiver: AVCaptureSessionControlsDelegate {
+    private func configureControls() {
+        session.setControlsDelegate(self, queue: Self.queue)
+        let picker = AVCaptureIndexPicker("View", symbolName: "cube",
+                                          localizedIndexTitles: ["2D", "3D"])
+        picker.selectedIndex = buildCloud ? 1 : 0
+        picker.setActionQueue(Self.queue) { [deliver] index in
+            DispatchQueue.main.async { deliver(.view(index == 1)) }
+        }
+        let zoom = AVCaptureSlider("3D Zoom", symbolName: "magnifyingglass",
+                                   in: CloudPose.zoomRange)
+        zoom.value = initialZoom
+        zoom.localizedValueFormat = "%@×"
+        zoom.prominentValues = [0.5, 1, 2, 4, 8]
+        zoom.isEnabled = buildCloud
+        zoom.setActionQueue(Self.queue) { [deliver] value in
+            DispatchQueue.main.async { deliver(.zoom(value)) }
+        }
+        if session.canAddControl(picker) { session.addControl(picker) }
+        if session.canAddControl(zoom) { session.addControl(zoom) }
+        DispatchQueue.main.async { [deliver] in deliver(.cameraControl) }
+        #if DEBUG
+        print("LiDAR: Camera Control configured", session.controls.count)
+        #endif
+    }
+
+    func sessionControlsDidBecomeActive(_ session: AVCaptureSession) {
+        #if DEBUG
+        print("LiDAR: Camera Control active")
+        #endif
+    }
+    func sessionControlsWillEnterFullscreenAppearance(_ session: AVCaptureSession) {}
+    func sessionControlsWillExitFullscreenAppearance(_ session: AVCaptureSession) {}
+    func sessionControlsDidBecomeInactive(_ session: AVCaptureSession) {}
 }
 #endif

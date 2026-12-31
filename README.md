@@ -1,4 +1,4 @@
-# Tricorder 0.7
+# Tricorder 0.8
 
 **Disclaimer** — Tricorder is an independent project inspired by *Star Trek*. It is not affiliated with, sponsored by, or endorsed by CBS.
 
@@ -30,7 +30,7 @@ Select LIDAR on a device with rear LiDAR and grant camera access. Aim at a solid
 * Warm colours show nearby surfaces. The colour scale uses depth from the camera plane and saturates at 5 m. A target off to the side can have a longer range than its colour suggests.
 * The scanner uses filtered AVFoundation depth. Filtering can fill gaps, especially near edges. Dim frames indicate lower camera quality. Signal strength also accounts for the number of consistent nearby samples. It cannot guarantee accuracy. Dark gaps and “No return” indicate insufficient data. Edges, glass and reflective materials can produce misleading results. Use the numbers as estimates.
 
-The app processes depth on the phone. It does not save or upload photos, video or scans. Switching tabs discards the scan. On macOS, the map is a static generated example marked DEMO.
+The app processes depth on the phone. It does not record camera photos or video, or upload scans. You can save a rendered depth view to Photos with the shutter. Switching tabs discards the scan. On macOS, the map is a static generated example marked DEMO.
 
 ### Exploring a scan in 3D
 
@@ -39,6 +39,16 @@ Tap anywhere on the purple **3D** bar at the left of LIDAR. This freezes the cur
 Tap **Resume** in 3D to stream fresh point clouds at the same angle and zoom. Each frame replaces the previous one. **Freeze** holds the latest cloud and stops the camera. The purple **2D** bar returns to the map and keeps the scan live or frozen. On a frozen map, select two points and tap **3D** again to see the same A–B measurement in space. Resuming clears the measurement.
 
 The cloud contains one point per usable depth pixel. A 320 × 240 frame can supply 76,800 points. A single view only captures surfaces facing the camera. Rotating it can reveal gaps where other objects blocked the sensor.
+
+### Camera Control
+
+On an iPhone with rear LiDAR and Camera Control running iOS 18 or later, open LIDAR and wait for LIVE. A light press shows the current control. Lightly press twice to choose a control, slide to select it and lightly press to confirm. iOS handles these gestures.
+
+* **View** switches between the live 2D map and the live 3D cloud. The purple 3D bar still opens a held frame.
+* **3D Zoom** adjusts the point cloud from 0.35× to 8×. Pinching and Reset View update the same setting.
+* **Full click** saves one image of the current plot to Photos, including its markers and orientation. The app asks for add-only access on the first save. The volume buttons can also trigger the system shutter while a valid scan is live. Wait for **SAVED** to confirm the write.
+
+Freeze stops the camera and its hardware controls. Tap Resume to use them again.
 
 ## Airport altitude estimate
 
@@ -61,6 +71,10 @@ xcrun swiftc -parse-as-library Tricorder/AirportAltimeter.swift Tests/AirportChe
 /tmp/airport-checks
 xcrun swiftc -parse-as-library Tricorder/DepthMap.swift Tricorder/PointCloud.swift Tricorder/DepthScanner.swift Tests/DepthChecks.swift -o /tmp/depth-checks
 /tmp/depth-checks
+checks=$(mktemp -d)
+cp Tricorder/Fonts/Antonio.ttf "$checks/"
+xcrun swiftc -parse-as-library Tricorder/{Instrument,DepthMap,PointCloud,PointCloudView,DepthView,DepthPhoto,DepthScanner,InstrumentGraphics}.swift Tests/DepthPhotoChecks.swift -o "$checks/check-photos"
+"$checks/check-photos"
 ```
 
 ## Previews

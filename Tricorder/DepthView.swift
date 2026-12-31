@@ -4,7 +4,8 @@ import UIKit
 #endif
 
 private final class DepthDisplay: ObservableObject {
-    @Published var pose = CloudPose()
+    var viewportSize = CGSize.zero
+    var visiblePose: CloudPose?
     @Published var rotation = DepthRotation.clockwise
 }
 
@@ -12,6 +13,10 @@ struct DepthView: View {
     @StateObject private var scanner = DepthScanner()
     @StateObject private var display = DepthDisplay()
     @Environment(\.scenePhase) private var phase
+    #if os(iOS)
+    @StateObject private var photos = DepthPhotos()
+    @Environment(\.displayScale) private var scale
+    #endif
     let wide: Bool
     let compact: Bool
     let height: CGFloat
@@ -30,10 +35,8 @@ struct DepthView: View {
     var body: some View {
         VStack(spacing: compact ? 5 : 10) {
             InstrumentFrame(primary: .iris, secondary: .lilac, label: isCloud ? "2D" : "3D",
-                            switchView: {
-                                scanner.switchView()
-                                display.pose = CloudPose(pivot: scanner.cloud?.orbitDepth)
-                            }, canSwitch: isCloud || scanner.map?.hasReturns == true) {
+                            switchView: scanner.switchView,
+                            canSwitch: isCloud || scanner.map?.hasReturns == true) {
                 VStack(spacing: 6) {
                     HStack {
                         Text(isCloud ? "LIDAR  /  POINT CLOUD" : "LIDAR  /  DEPTH").foregroundStyle(Color.apricot).font(.console(22))
@@ -51,7 +54,9 @@ struct DepthView: View {
                         layout {
                             if let cloud = scanner.cloud {
                                 PointCloudView(cloud: cloud, rotation: rotation,
-                                               marks: scanner.marks.compactMap { map.hit(at: $0) }, pose: $display.pose)
+                                               marks: scanner.marks.compactMap { map.hit(at: $0) }, pose: $scanner.pose,
+                                               onPoseChange: { display.visiblePose = $0 })
+                                    .onGeometryChange(for: CGSize.self, of: { $0.size }) { display.viewportSize = $0 }
                             } else if isCloud {
                                 Text("NO DEPTH RETURN").font(.console(17)).foregroundStyle(Color.melon)
                                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -73,7 +78,7 @@ struct DepthView: View {
             }.frame(height: height)
             HStack(spacing: 6) {
                 Button {
-                    if isCloud { display.pose = CloudPose(pivot: scanner.cloud?.orbitDepth) } else { scanner.clear() }
+                    if isCloud { scanner.pose = CloudPose(pivot: scanner.cloud?.orbitDepth) } else { scanner.clear() }
                 } label: {
                     Label(isCloud ? "RESET VIEW" : scanner.frozen ? "CLEAR" : "CENTER",
                           systemImage: isCloud ? "arrow.counterclockwise" : scanner.frozen ? "xmark" : "scope")
@@ -94,10 +99,43 @@ struct DepthView: View {
         .onDisappear { scanner.setActive(false) }
         #if os(iOS)
         .background(OrientationReader { display.rotation = $0 })
+        .depthShutter(enabled: canSave, capture: saveViewport)
+        .alert("Scan not saved", isPresented: Binding(get: { photos.error != nil },
+                                                      set: { if !$0 { photos.error = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(photos.error ?? "")
+        }
         #endif
     }
 
+    #if os(iOS)
+    private var canSave: Bool {
+        phase == .active && !showingHelp && scanner.hasCameraControl && !scanner.frozen &&
+        !scanner.acquiring && !photos.saving && photos.error == nil &&
+        scanner.map?.hasReturns == true && (!isCloud || scanner.cloud != nil)
+    }
+
+    private func saveViewport() {
+        guard canSave, let map = scanner.map else { return }
+        let size = display.viewportSize
+        if let cloud = scanner.cloud {
+            let plot = PointCloudView(cloud: cloud, rotation: rotation,
+                                      marks: scanner.marks.compactMap { map.hit(at: $0) },
+                                      pose: .constant(display.visiblePose ?? scanner.pose), asynchronous: false)
+            photos.save(DepthPhoto.render(plot, size: size, scale: scale))
+        } else {
+            let plot = DepthMapPlot(map: map, rotation: rotation, marks: scanner.marks, frozen: false)
+            photos.save(DepthPhoto.render(plot, size: size, scale: scale))
+        }
+    }
+    #endif
+
     private var status: String {
+        #if os(iOS)
+        if photos.saving { return "SAVING" }
+        if photos.saved { return "SAVED" }
+        #endif
         if scanner.demo { return scanner.frozen ? "DEMO · HOLD" : "DEMO" }
         if scanner.issue != nil { return "OFFLINE" }
         if scanner.frozen { return "HOLD" }
@@ -122,7 +160,7 @@ struct DepthView: View {
                         Text(String(format: "%.2f m", a.distance(to: b))).font(.console(wide ? 30 : 37))
                     } else {
                         Text("ZOOM").font(.console(16)).foregroundStyle(Color.lilac)
-                        Text(String(format: "%.1f×", display.pose.zoom)).font(.console(wide ? 36 : 43))
+                        Text(String(format: "%.1f×", scanner.pose.zoom)).font(.console(wide ? 36 : 43))
                     }
                 }
             } else {
@@ -161,7 +199,20 @@ struct DepthView: View {
     }
 
     private func mapView(_ map: DepthMap) -> some View {
-        let rotation = self.rotation
+        DepthMapPlot(map: map, rotation: rotation, marks: scanner.marks, frozen: scanner.frozen,
+                     didResize: { display.viewportSize = $0 }, target: scanner.target)
+    }
+}
+
+struct DepthMapPlot: View {
+    let map: DepthMap
+    let rotation: DepthRotation
+    let marks: [CGPoint]
+    let frozen: Bool
+    var didResize: (CGSize) -> Void = { _ in }
+    var target: (CGPoint) -> Void = { _ in }
+
+    var body: some View {
         let width = CGFloat(rotation.swapsAxes ? map.height : map.width)
         let height = CGFloat(rotation.swapsAxes ? map.width : map.height)
         return GeometryReader { geo in
@@ -181,7 +232,7 @@ struct DepthView: View {
                     }.padding(.horizontal, 10).offset(y: -h * 0.23)
                 }
                 Canvas { ctx, size in
-                    let points = (scanner.marks.isEmpty ? [CGPoint(x: 0.5, y: 0.5)] : scanner.marks)
+                    let points = (marks.isEmpty ? [CGPoint(x: 0.5, y: 0.5)] : marks)
                         .map { rotation.display($0) }
                         .map { CGPoint(x: $0.x * size.width, y: $0.y * size.height) }
                     if points.count == 2 {
@@ -201,7 +252,7 @@ struct DepthView: View {
                         }
                         ctx.stroke(sight, with: .color(.black), lineWidth: 3.5)
                         ctx.stroke(sight, with: .color(.white), lineWidth: 1.5)
-                        if scanner.frozen && !scanner.marks.isEmpty {
+                        if frozen && !marks.isEmpty {
                             let label = CGPoint(x: p.x + (p.x < size.width - 30 ? 19 : -19),
                                                 y: p.y + (p.y > 28 ? -17 : 17))
                             ctx.fill(Path(ellipseIn: CGRect(x: label.x - 10, y: label.y - 10, width: 20, height: 20)), with: .color(.black))
@@ -211,12 +262,13 @@ struct DepthView: View {
                 }
             }
             .frame(width: w, height: h)
+            .onGeometryChange(for: CGSize.self, of: { $0.size }, action: didResize)
             .clipShape(RoundedRectangle(cornerRadius: 8))
             .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.lilac.opacity(0.65), lineWidth: 1))
             .contentShape(Rectangle())
             .onTapGesture(coordinateSpace: .local) { location in
                 guard w > 0, h > 0 else { return }
-                scanner.target(rotation.sensor(CGPoint(x: location.x / w, y: location.y / h)))
+                target(rotation.sensor(CGPoint(x: location.x / w, y: location.y / h)))
             }
             .position(x: geo.size.width / 2, y: geo.size.height / 2)
         }

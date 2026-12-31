@@ -242,7 +242,12 @@ struct ScannerView: View {
                 Text("Aim the rear sensor at a surface. Tap a point for its range from the camera. Warm colors indicate nearby surfaces. Dark blue indicates farther surfaces. Black areas have no reliable reading.")
                 Text("Freeze the map and tap A and B to estimate their straight-line separation in 3D. A third tap starts again. Clear removes the markers. Resume restarts the sensor.")
                 Text("Tap the purple 3D bar to hold a point cloud. Tap Resume for live 3D or Freeze to hold it again. Drag to orbit, pinch to zoom and use Reset View to recenter. Tap 2D to see the same scan on the map.")
-                Text("Stop Device Hub screen sharing if the scan stays flat or blank. Glass, dark surfaces, edges and direct sunlight can produce poor readings. These measurements are estimates. Camera images are never saved or uploaded.").foregroundStyle(Color.lilac)
+                #if os(iOS)
+                if #available(iOS 18, *) {
+                    Text("In LIVE, lightly double-press Camera Control to choose View or 3D Zoom, then slide to adjust. Click to save the plot to Photos. The volume buttons can also trigger the shutter.")
+                }
+                #endif
+                Text("Stop Device Hub screen sharing if the scan stays flat or blank. Glass, dark surfaces, edges and direct sunlight can produce poor readings. These measurements are estimates. Tricorder does not record camera photos or upload scans.").foregroundStyle(Color.lilac)
             } else {
                 Text("TR-01  /  " + instrument.title).font(.console(25)).foregroundStyle(Color.apricot)
                 if scanner.demo {
