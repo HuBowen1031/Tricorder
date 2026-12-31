@@ -63,6 +63,8 @@ struct ScannerView: View {
         .onAppear { scanner.setActive(phase == .active && !display.lidar) }
         .onChange(of: phase) { _, value in scanner.setActive(value == .active && !display.lidar) }
         .onDisappear { scanner.setActive(false) }
+        .modifier(AirportDialogs(altimeter: altimeter,
+                                 active: instrument == .air && !display.lidar && scanner.problem == nil))
         .sheet(isPresented: $display.showDetails) {
             #if os(iOS)
             ScrollView { details }.background(.black)

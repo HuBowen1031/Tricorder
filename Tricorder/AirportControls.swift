@@ -35,25 +35,6 @@ struct AirportControls: View {
             }
             .buttonStyle(.plain).foregroundStyle(.black).font(.console(15))
         }
-        .alert("Get height from the nearest airport", isPresented: $altimeter.showPrompt) {
-            TextField("ICAO, e.g. ZUUU", text: $altimeter.input)
-                .autocorrectionDisabled()
-                #if os(iOS)
-                .keyboardType(.asciiCapable)
-                .textInputAutocapitalization(.characters)
-                #endif
-            Button("Cancel", role: .cancel) {}
-            Button("Get Height") { altimeter.submit() }
-        } message: {
-            Text("Enter the four-letter ICAO code of a nearby airport. Tricorder sends the code to NOAA and uses its METAR QNH to estimate altitude above sea level. For reference only. Do not use for flight navigation.")
-        }
-        .alert("Airport lookup failed", isPresented: $altimeter.showError) {
-            Button("Cancel", role: .cancel) {}
-            Button("Edit ICAO") { altimeter.showPrompt = true }
-        } message: {
-            Text(altimeter.message)
-        }
-        .onDisappear { altimeter.cancel() }
     }
 
     @ViewBuilder private var result: some View {
@@ -83,5 +64,38 @@ struct AirportControls: View {
 
     private func note(_ text: String) -> some View {
         Text(text).font(.console(13)).foregroundStyle(Color.lilac)
+    }
+}
+
+// Present outside the dashboard. Showing the keyboard can replace the
+// dashboard with its scrollable variant while the user is typing.
+struct AirportDialogs: ViewModifier {
+    @ObservedObject var altimeter: AirportAltimeter
+    let active: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .alert("Get height from the nearest airport", isPresented: $altimeter.showPrompt) {
+                TextField("ICAO, e.g. ZUUU", text: $altimeter.input)
+                    .autocorrectionDisabled()
+                    #if os(iOS)
+                    .keyboardType(.asciiCapable)
+                    .textInputAutocapitalization(.characters)
+                    #endif
+                Button("Cancel", role: .cancel) {}
+                Button("Get Height") { altimeter.submit() }
+            } message: {
+                Text("Enter the four-letter ICAO code of a nearby airport. Tricorder sends the code to NOAA and uses its METAR QNH to estimate altitude above sea level. For reference only. Do not use for flight navigation.")
+            }
+            .alert("Airport lookup failed", isPresented: $altimeter.showError) {
+                Button("Cancel", role: .cancel) {}
+                Button("Edit ICAO") { altimeter.showPrompt = true }
+            } message: {
+                Text(altimeter.message)
+            }
+            .onChange(of: active) { _, visible in
+                if !visible { altimeter.leaveAir() }
+            }
+            .onDisappear { altimeter.leaveAir() }
     }
 }

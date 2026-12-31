@@ -113,7 +113,13 @@ final class AirportAltimeter: ObservableObject {
     @Published private(set) var loading = false
     private var lookup: Task<Void, Never>?
 
-    func cancel() {
+    func leaveAir() {
+        showPrompt = false
+        showError = false
+        cancel()
+    }
+
+    private func cancel() {
         lookup?.cancel()
         loading = false
     }

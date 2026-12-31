@@ -13,7 +13,17 @@ struct AirportChecks {
         }
     }
 
-    static func main() throws {
+    @MainActor static func main() throws {
+        let altimeter = AirportAltimeter()
+        altimeter.showPrompt = true
+        altimeter.input = "ZU"
+        altimeter.leaveAir()
+        precondition(!altimeter.showPrompt && altimeter.input == "ZU")
+        altimeter.submit()
+        precondition(altimeter.showError && !altimeter.loading)
+        altimeter.leaveAir()
+        precondition(!altimeter.showError && altimeter.input == "ZU")
+
         let request = try METAR.request(for: " zuuu\n")
         precondition(request.url?.absoluteString == "https://aviationweather.gov/api/data/metar?ids=ZUUU&format=json")
         for input in ["", "ABC", "ABCDE", "A12D", "aßb", "KJFK&", "D C A"] {
