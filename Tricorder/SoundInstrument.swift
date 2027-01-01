@@ -1,6 +1,9 @@
 import AVFoundation
 import Combine
 import Foundation
+#if os(iOS)
+import UIKit
+#endif
 
 private final class InputAnalysis: @unchecked Sendable {
     // Analyzer state belongs to the serial queue. Only copied samples cross threads.
@@ -65,6 +68,7 @@ final class SoundInstrument: ObservableObject {
     @Published private(set) var selectedID: UUID?
     @Published private(set) var position = 0.0
     @Published private(set) var recordLevel: Float = -100
+    @Published private(set) var recordingChannels = 1
     @Published private(set) var startingAudio = false
     @Published private(set) var progress: String?
     @Published var language = VoiceLanguage.preferred
@@ -132,6 +136,8 @@ final class SoundInstrument: ObservableObject {
             do {
                 #if os(iOS)
                 let audioMode: AVAudioSession.Mode = playback ? .spokenAudio : mode == .acoustic ? .measurement : .default
+                let voice = !playback && mode == .voice
+                let orientation = Self.orientation
                 ownsSession = true
                 try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
                     sessionQueue.async {
@@ -139,6 +145,7 @@ final class SoundInstrument: ObservableObject {
                             let session = AVAudioSession.sharedInstance()
                             try session.setCategory(playback ? .playback : .record, mode: audioMode)
                             try session.setActive(true)
+                            if voice { Self.preferStereo(session, orientation: orientation) }
                         })
                     }
                 }
@@ -173,17 +180,60 @@ final class SoundInstrument: ObservableObject {
 
     func resetPeak() { peakHold = listening ? reading.peak : -100 }
 
+    #if os(iOS)
+    private static var orientation: AVAudioSession.StereoOrientation {
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive }
+        switch scene?.interfaceOrientation {
+        case .landscapeLeft: return .landscapeLeft
+        case .landscapeRight: return .landscapeRight
+        case .portraitUpsideDown: return .portraitUpsideDown
+        default: return .portrait
+        }
+    }
+
+    // Respect an external input. The built-in stereo pair is a directional
+    // image selected by iOS, not two independently addressable capsules.
+    nonisolated private static func preferStereo(_ session: AVAudioSession,
+                                                 orientation: AVAudioSession.StereoOrientation) {
+        guard session.currentRoute.inputs.first?.portType == .builtInMic,
+              let mic = session.availableInputs?.first(where: { $0.portType == .builtInMic }) else { return }
+        let sources = mic.dataSources?.filter { $0.supportedPolarPatterns?.contains(.stereo) == true } ?? []
+        guard let source = sources.first(where: { $0.orientation == .front }) ?? sources.first else { return }
+        do {
+            try session.setPreferredInput(mic)
+            try source.setPreferredPolarPattern(.stereo)
+            try mic.setPreferredDataSource(source)
+            try session.setPreferredInputOrientation(orientation)
+            if session.maximumInputNumberOfChannels >= 2 { try session.setPreferredInputNumberOfChannels(2) }
+        } catch {
+            // Use the negotiated input channel count below if stereo is unavailable.
+        }
+    }
+    #endif
+
     private func record() throws {
         try library.prepare()
         let id = UUID()
         let file = library.audio(id)
-        let options: [String: Any] = [
-            AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 44100,
-            AVNumberOfChannelsKey: 1, AVEncoderBitRateKey: 96000
-        ]
-        let capture = try AVAudioRecorder(url: file, settings: options)
-        capture.isMeteringEnabled = true
-        guard capture.record() else { throw SoundError.record }
+        #if os(iOS)
+        let stereo = AVAudioSession.sharedInstance().inputNumberOfChannels >= 2
+        #else
+        let stereo = AVAudioEngine().inputNode.inputFormat(forBus: 0).channelCount >= 2
+        #endif
+        func start(_ count: Int) throws -> AVAudioRecorder {
+            let capture = try AVAudioRecorder(url: file, settings: [
+                AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 44100,
+                AVNumberOfChannelsKey: count, AVEncoderBitRateKey: 96000 * count
+            ])
+            capture.isMeteringEnabled = true
+            guard capture.record() else { throw SoundError.record }
+            return capture
+        }
+        let capture: AVAudioRecorder
+        if stereo, let pair = try? start(2) { capture = pair }
+        else { capture = try start(1) }
+        recordingChannels = Int(capture.format.channelCount)
         cancelTranscription()
         recordingID = id
         recorder = capture
@@ -303,7 +353,7 @@ final class SoundInstrument: ObservableObject {
                 if let recorder = self.recorder {
                     guard recorder.isRecording else { self.stopAudio(); return }
                     recorder.updateMeters()
-                    self.recordLevel = recorder.averagePower(forChannel: 0)
+                    self.recordLevel = (0..<self.recordingChannels).map { recorder.averagePower(forChannel: $0) }.max() ?? -100
                     self.position = recorder.currentTime
                 } else if let player = self.player {
                     guard player.isPlaying else {

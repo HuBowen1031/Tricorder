@@ -56,6 +56,15 @@ Recordings and transcripts are stored in the app’s local Application Support f
 
 Recording is foreground-only. Switching modes or instruments, opening help or backgrounding the app stops capture. Reopen an interrupted recording and tap **Transcribe** to process it.
 
+### Export a voice log
+
+In **SOUND → Voice**, choose a recording, wait for transcription to finish and tap the share icon beside the timer. Choose **Export movie and SRT**. Keep the app open during rendering, then share both files or save either one individually before tapping **Done**. Exporting without a transcript produces a movie without captions.
+
+* The 720p, 30 fps H.264 MOV shows the mix's 64-band spectrum, waveform and levels. Captions use Antonio with system fallback for missing characters. The editable UTF-8 SRT uses the same timings. Editing it leaves the captions already rendered into the movie unchanged.
+* New recordings request stereo when available. Hold the phone in the same orientation throughout a take. **STEREO** indicates two input channels. iOS supplies a directional stereo image from the microphone array. The two channels do not identify specific physical microphones.
+* Stereo movies have three selectable AAC tracks in order. **Mix** plays by default and averages the two channels. **Left** and **Right** isolate each recorded channel. Use a player with audio track selection and keep the original MOV when transferring it. Mono recordings, including older voice logs, export one track.
+* The movie and SRT are temporary local files until you share or save them. Closing the export sheet removes the temporary copies. Your original audio and transcript stay in Voice.
+
 ## LiDAR depth scanner
 
 Select LIDAR on a device with rear LiDAR and grant camera access. Aim at a solid object, then a farther wall. Verify that the colours and range change before measuring.
@@ -110,6 +119,8 @@ xcrun swiftc -parse-as-library Tricorder/DepthMap.swift Tricorder/PointCloud.swi
 /tmp/depth-checks
 xcrun swiftc -parse-as-library Tricorder/{Acoustics,VoiceLog}.swift Tests/SoundChecks.swift -o /tmp/sound-checks
 /tmp/sound-checks
+xcrun swiftc -parse-as-library Tricorder/{Acoustics,VoiceLog,SpectrumFrame,VoiceExport}.swift Tests/VoiceExportChecks.swift -o /tmp/voice-export-checks
+/tmp/voice-export-checks
 xcrun swiftc -parse-as-library Tricorder/{NavGeometry,NavTerrain}.swift Tests/NavChecks.swift -o /tmp/nav-checks
 /tmp/nav-checks
 checks=$(mktemp -d)

@@ -227,6 +227,7 @@ private struct SpectrumPanel: View {
 
 private struct RecorderPanel: View {
     @ObservedObject var sound: SoundInstrument
+    @State private var exporting: VoiceClip?
 
     var body: some View {
         VStack(spacing: 4) {
@@ -255,12 +256,21 @@ private struct RecorderPanel: View {
             HStack(alignment: .lastTextBaseline) {
                 Text(VoiceClip.clock(sound.position)).font(.console(43)).monospacedDigit()
                 if sound.recording {
-                    Text("● REC").font(.console(18)).foregroundStyle(Color.melon)
+                    Text(sound.recordingChannels == 2 ? "● REC  /  STEREO" : "● REC  /  MONO")
+                        .font(.console(18)).foregroundStyle(Color.melon)
                 } else if let clip = sound.clip {
                     Text("/ " + VoiceClip.clock(clip.duration)).font(.console(18)).foregroundStyle(Color.lilac)
                 }
                 Spacer(minLength: 0)
-                if !sound.recording, sound.clip != nil {
+                if !sound.recording, let clip = sound.clip {
+                    Button {
+                        sound.stopAudio()
+                        exporting = clip
+                    } label: {
+                        Image(systemName: "square.and.arrow.up").foregroundStyle(Color.apricot).frame(width: 40, height: 36)
+                    }.buttonStyle(.plain).accessibilityLabel("Export voice log video")
+                        .disabled(sound.progress != nil || sound.startingAudio)
+                        .opacity(sound.progress == nil ? 1 : 0.4)
                     Button { sound.confirmDelete = true } label: {
                         Image(systemName: "trash").foregroundStyle(Color.melon).frame(width: 40, height: 36)
                     }.buttonStyle(.plain).accessibilityLabel("Delete recording")
@@ -298,6 +308,9 @@ private struct RecorderPanel: View {
                 .accessibilityLabel("Recordings, " + String(sound.clips.count))
             }
         }.lineLimit(1).minimumScaleFactor(0.58)
+        .sheet(item: $exporting) { clip in
+            VoiceExportView(clip: clip).lineLimit(nil)
+        }
     }
 }
 

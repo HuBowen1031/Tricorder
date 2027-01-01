@@ -42,11 +42,12 @@ final class AcousticAnalyzer {
         if samples.count > Self.count { samples.removeFirst(samples.count - Self.count) }
         guard samples.count == Self.count, elapsed >= Int(rate / 12) else { return nil }
         elapsed = 0
-        return analyze(samples, rate: rate)
+        return analyze(samples, rate: rate, forReplay: false)
     }
 
-    private func analyze(_ input: [Float], rate: Float) -> AcousticReading {
+    func analyze(_ input: [Float], rate: Float, forReplay: Bool) -> AcousticReading {
         let n = Self.count
+        precondition(input.count == n)
         let signal = vDSP.add(-vDSP.mean(input), input)
         let peak = vDSP.maximumMagnitude(signal)
         var result = AcousticReading(level: AcousticReading.decibels(vDSP.rootMeanSquare(signal)),
@@ -54,7 +55,9 @@ final class AcousticAnalyzer {
         // Show a short waveform with automatic vertical gain, independent of the level meter.
         let length = min(n, Int(rate * 0.025))
         let stride = max(1, length / 240)
-        result.waveform = Swift.stride(from: n - length, to: n, by: stride).map { i in
+        // Live input shows the newest samples. Movie frames are centered on the playhead.
+        let start = forReplay ? (n - length) / 2 : n - length
+        result.waveform = Swift.stride(from: start, to: start + length, by: stride).map { i in
             signal[i] / max(0.002, peak)
         }
         var real = vDSP.multiply(signal, window)
@@ -85,7 +88,7 @@ final class AcousticAnalyzer {
             let correction = 2 * (c - a) / max(0.000001, a + 2 * b + c)
             result.strongest = (Float(index) + correction) * bin
         }
-        result.frequency = pitch(signal, rate: rate)
+        if !forReplay { result.frequency = pitch(signal, rate: rate) }
         return result
     }
 
