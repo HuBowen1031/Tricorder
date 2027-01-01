@@ -13,6 +13,12 @@ enum NavDatum: String, CaseIterable {
 @MainActor
 final class SkyAttitude: ObservableObject {
     @Published var horizon = SkyHorizon()
+    init() { horizon.automatic = !UserDefaults.standard.bool(forKey: "nav.flatHorizon") }
+
+    func setAutomatic(_ value: Bool) {
+        horizon.automatic = value
+        UserDefaults.standard.set(!value, forKey: "nav.flatHorizon")
+    }
     #if os(iOS)
     private let motion = CMMotionManager()
     #endif
@@ -35,6 +41,7 @@ final class SkyAttitude: ObservableObject {
             }
         } else {
             motion.stopDeviceMotionUpdates()
+            horizon.resetHold()
             horizon.update(nil)
         }
         #endif
@@ -45,11 +52,22 @@ final class SkyAttitude: ObservableObject {
 final class NavInstrument: NSObject, ObservableObject, @preconcurrency CLLocationManagerDelegate {
     static let ranges = [100.0, 250, 500, 1000, 2000, 5000, 10000, 20000]
     let attitude = SkyAttitude()
-    @Published var sky = false { didSet { attitude.run(sky && visible && enabled) } }
+    @Published var sky = false { didSet { attitude.run(sky && visible) } }
+    @Published var northUp = false
     @Published var threeD = false
     @Published var magnetic = false
     @Published var settings = false
-    @Published var clearPrompt = false
+    @Published var showingHikes = false
+    @Published private(set) var archive = HikeArchive()
+    @Published private(set) var archiveReady = false
+    @Published private(set) var retrace: Retrace?
+    @Published private(set) var parts: [TrailLeg] = []
+    @Published var offline = UserDefaults.standard.bool(forKey: "nav.offline") {
+        didSet {
+            UserDefaults.standard.set(offline, forKey: "nav.offline")
+            refreshLayers()
+        }
+    }
     @Published var keyInput = ""
     @Published var hasKey = false
     @Published var showMap = true { didSet { locateRegion() } }
@@ -78,31 +96,64 @@ final class NavInstrument: NSObject, ObservableObject, @preconcurrency CLLocatio
     @Published private(set) var trail = Trail()
     @Published private(set) var climb: Double?
     private var lastVertical: NavFix?
+    private var lastTrackingFix: NavFix?
+    private var previousMap: (zoom: Int, threeD: Bool)?
     private var visible = false
     private var manager: CLLocationManager?
     private var geocoder: CLGeocoder?
     private var regionFix: GeoPoint?
-    private let log = TrailLog()
+
     private var terrainTask: Task<Void, Never>?
     private var expiry: Task<Void, Never>?
     private var requested: GeoPoint?
     private var nextGeocode = Date.distantPast
 
+    var localOnly: Bool { offline || retrace != nil }
+    var hike: Hike? { archive.selected }
+    var canMark: Bool { archiveReady && current && retrace == nil && hike?.finished != true }
     var range: Double { Self.ranges[zoom] }
     var chinaMap: Bool { showMap && (datum == .gcj || (datum == .auto && mainland)) }
     var heading: Double? { magnetic ? magHeading : trueHeading }
-    var rotation: Double { trueHeading ?? 0 }
-    var rose: Double { trueHeading == nil ? 0 : heading ?? rotation }
+    var fixedNorth: Bool { localOnly && northUp }
+    var rotation: Double { fixedNorth ? 0 : trueHeading ?? 0 }
+    var rose: Double {
+        if fixedNorth { return magnetic ? -(declination ?? 0) : 0 }
+        return trueHeading == nil ? 0 : heading ?? rotation
+    }
     var declination: Double? {
         guard let t = trueHeading, let m = magHeading else { return nil }
         return GeoPoint.turn(t - m + 180) - 180
     }
-    var mapCenter: GeoPoint? { enabled ? fix?.point ?? trail.samples.last?.point ?? trail.marks.last?.point : nil }
+    var mapCenter: GeoPoint? {
+        if enabled, let fix { return fix.point }
+        return trail.samples.last?.point ?? trail.marks.last?.point
+    }
     var current: Bool { fix?.usable(at: Date()) == true && status == "LIVE" }
-    var destination: NavFix? { target == 0 ? trail.samples.first : trail.marks.first { $0.mark == target } }
+    var destination: NavFix? {
+        guard retrace == nil else { return nil }
+        return target == 0 ? trail.samples.first : trail.marks.first { $0.mark == target }
+    }
+    var returnState: Retrace.State {
+        current ? retrace?.state ?? .waiting : .waiting
+    }
+    var returnTitle: String {
+        switch returnState {
+        case .waiting: return current ? "NEED ±25 m GPS" : "WAITING FOR GPS"
+        case .offTrail: return "OFF TRAIL"
+        case .choose: return "CHOOSE LEG  ›"
+        case .arrived: return "AT START"
+        case .gap: return "GAP  •  STOP HERE"
+        case .following: return "RETRACE  /  PART " + String((retrace?.leg.id ?? 0) + 1)
+        }
+    }
+    var guidance: GeoPoint? {
+        guard current else { return nil }
+        if let retrace { return retrace.nextPoint }
+        return destination?.point
+    }
     var vector: (meters: Double, bearing: Double)? {
-        guard let a = fix, let b = destination else { return nil }
-        return a.point.vector(to: b.point)
+        guard let a = fix, let b = guidance else { return nil }
+        return a.point.vector(to: b)
     }
     var bearing: Double? {
         guard let v = vector, v.meters > max(2, fix?.accuracy ?? 0) else { return nil }
@@ -110,6 +161,23 @@ final class NavInstrument: NSObject, ObservableObject, @preconcurrency CLLocatio
         return v.bearing
     }
     var markTitle: String { target == 0 ? "START" : "M\(target)" }
+    func markName(_ number: Int) -> String {
+        hike?.markTitle(number) ?? "M\(number)"
+    }
+
+    func showBearing(toMark number: Int) {
+        guard retrace == nil, trail.marks.contains(where: { $0.mark == number }) else { return }
+        target = number
+        threeD = false
+        showingHikes = false
+        if !current { request() }
+    }
+
+    func renameMark(_ number: Int, to name: String) {
+        guard archiveReady, retrace == nil, trail.marks.contains(where: { $0.mark == number }) else { return }
+        do { try archive.renameMark(number, to: name) }
+        catch { self.error = "Could not save the mark name." }
+    }
     var deltaHeight: Double? {
         guard let h = fix?.altitude, let start = trail.samples.first?.altitude else { return nil }
         return h-start
@@ -138,7 +206,7 @@ final class NavInstrument: NSObject, ObservableObject, @preconcurrency CLLocatio
         visible = showing
         if showing {
             if manager == nil {
-                do { trail = try log.read() } catch { self.error = "Unable to open the saved trail." }
+                loadHikes()
                 hasKey = IonKey.read() != nil
                 manager = CLLocationManager()
                 manager?.delegate = self
@@ -174,7 +242,7 @@ final class NavInstrument: NSObject, ObservableObject, @preconcurrency CLLocatio
             magHeading = nil
             trueHeading = nil
         }
-        attitude.run(sky && enabled && visible)
+        attitude.run(sky && visible)
     }
 
     func request() {
@@ -187,12 +255,14 @@ final class NavInstrument: NSObject, ObservableObject, @preconcurrency CLLocatio
         case .restricted, .denied:
             status = "LOCATION OFF"
             enabled = false
+            fix = nil
+            trueHeading = nil
+            magHeading = nil
             stop()
             manager.stopUpdatingLocation()
             #if os(iOS)
             manager.stopUpdatingHeading()
             #endif
-            attitude.run(false)
         default:
             if !current { status = "LOCATING" }
             manager.startUpdatingLocation()
@@ -238,12 +308,16 @@ final class NavInstrument: NSObject, ObservableObject, @preconcurrency CLLocatio
             let item = NavFix(point: .init(lat: p.coordinate.latitude, lon: p.coordinate.longitude),
                               date: p.timestamp, accuracy: p.horizontalAccuracy,
                               altitude: p.verticalAccuracy >= 0 ? p.altitude : nil,
+                              verticalAccuracy: p.verticalAccuracy >= 0 ? p.verticalAccuracy : nil,
                               speed: p.speed >= 0 ? p.speed : nil, course: p.course >= 0 ? p.course : nil)
             guard now.timeIntervalSince(p.timestamp) >= -2 else { continue }
-            if tracking && p.horizontalAccuracy <= 50,
-               let sample = trail.next(item, starting: false) { save(sample) }
+            if tracking && p.horizontalAccuracy <= 50 {
+                if let sample = trail.next(item, starting: false, previousFix: lastTrackingFix) { save(sample) }
+                lastTrackingFix = item
+            }
             fix = item
             status = now.timeIntervalSince(p.timestamp) > 15 ? "STALE" : p.horizontalAccuracy > 50 ? "LOW ACC" : "LIVE"
+            if current { retrace?.update(item, now: now) }
             if current, let h = item.altitude {
                 let dt = item.date.timeIntervalSince(lastVertical?.date ?? .distantPast)
                 if dt >= 5 {
@@ -256,7 +330,7 @@ final class NavInstrument: NSObject, ObservableObject, @preconcurrency CLLocatio
     }
 
     private func locateRegion() {
-        guard visible && showMap && datum == .auto && current && Date() > nextGeocode, let point = fix?.point,
+        guard !localOnly && visible && showMap && datum == .auto && current && Date() > nextGeocode, let point = fix?.point,
               regionFix?.vector(to: point).meters ?? .infinity > 10000, geocoder?.isGeocoding != true else { return }
         regionFix = point
         guard (72...138).contains(point.lon), (0...56).contains(point.lat) else { mainland = false; return }
@@ -275,9 +349,12 @@ final class NavInstrument: NSObject, ObservableObject, @preconcurrency CLLocatio
 
     func toggleTracking() {
         if tracking { stop(); return }
+        guard retrace == nil, archiveReady, hike?.finished != true else { return }
         guard current, var first = fix else { request(); return }
         first.newSegment = true
         guard save(first) else { return }
+        parts = []
+        lastTrackingFix = first
         tracking = true
         #if os(iOS)
         manager?.showsBackgroundLocationIndicator = true
@@ -286,7 +363,12 @@ final class NavInstrument: NSObject, ObservableObject, @preconcurrency CLLocatio
     }
 
     func stop() {
+        if tracking {
+            updateHike()
+            parts = TrailLeg.split(trail).filter { $0.length > 0 }
+        }
         tracking = false
+        lastTrackingFix = nil
         #if os(iOS)
         manager?.allowsBackgroundLocationUpdates = false
         #endif
@@ -294,14 +376,15 @@ final class NavInstrument: NSObject, ObservableObject, @preconcurrency CLLocatio
     }
 
     func mark() {
-        guard current, var item = fix else { return }
-        item.mark = trail.marks.count + 1
-        if save(item) { target = item.mark! }
+        guard canMark, var item = fix else { return }
+        item.mark = (trail.marks.compactMap(\.mark).max() ?? 0) + 1
+        if save(item) { target = item.mark!; updateHike() }
     }
 
     @discardableResult private func save(_ sample: NavFix) -> Bool {
         do {
-            try log.add(sample)
+            if hike == nil { try archive.create("", now: sample.date) }
+            try archive.append(sample)
             trail.append(sample)
             return true
         } catch {
@@ -311,10 +394,91 @@ final class NavInstrument: NSObject, ObservableObject, @preconcurrency CLLocatio
         }
     }
 
-    func clear() {
-        guard !tracking else { return }
-        do { try log.clear(); trail = Trail(); target = 0 }
-        catch { self.error = "Could not clear the saved trail." }
+    func loadHikes() {
+        do {
+            trail = try archive.load()
+            parts = TrailLeg.split(trail).filter { $0.length > 0 }
+            archiveReady = true
+        } catch {
+            archiveReady = false
+            self.error = "Could not read saved hikes. Check device storage and retry."
+        }
+    }
+
+    func updateHike(name: String? = nil, finished: Bool? = nil) {
+        guard archiveReady, retrace == nil else { return }
+        do { try archive.update(trail, name: name, finished: finished) }
+        catch { self.error = "Could not update hike details. Your recorded points are still on disk." }
+    }
+
+    func newHike(_ name: String) {
+        guard archiveReady, !tracking, retrace == nil else { return }
+        do {
+            try archive.update(trail)
+            try archive.create(name)
+            trail = Trail()
+            parts = []
+            target = 0
+        } catch { self.error = "Could not create a hike. Check available storage." }
+    }
+
+    func openHike(_ id: UUID) {
+        guard archiveReady, !tracking, retrace == nil else { return }
+        do {
+            try archive.update(trail)
+            trail = try archive.open(id)
+            parts = TrailLeg.split(trail).filter { $0.length > 0 }
+            target = 0
+        } catch { self.error = "Could not open the selected hike." }
+    }
+
+    func deleteHike() {
+        guard archiveReady, !tracking, retrace == nil else { return }
+        do {
+            try archive.deleteSelected()
+            trail = Trail()
+            parts = []
+            target = 0
+        } catch { self.error = "Could not delete this hike." }
+    }
+
+    func startRetrace(_ leg: TrailLeg) {
+        guard !tracking, leg.length > 0 else { return }
+        if retrace == nil { previousMap = (zoom, threeD) }
+        retrace = Retrace(leg: leg)
+        if current, let fix { retrace?.update(fix, now: Date()) }
+        threeD = false
+        zoom = 0
+        refreshLayers()
+        showingHikes = returnState == .choose
+        if !current { request() }
+    }
+
+    func chooseReturn(_ match: Retrace.Match) {
+        guard current, let fix else { return }
+        retrace?.choose(match)
+        retrace?.update(fix, now: Date())
+        if returnState != .choose { showingHikes = false }
+    }
+
+    func endRetrace() {
+        if let previousMap {
+            zoom = previousMap.zoom
+            threeD = previousMap.threeD
+            self.previousMap = nil
+        }
+        retrace = nil
+        refreshLayers()
+    }
+
+    private func refreshLayers() {
+        if localOnly {
+            geocoder?.cancelGeocode()
+            geocoder = nil
+            regionFix = nil
+            nextGeocode = .distantPast
+        } else { locateRegion() }
+        reload()
     }
 
     func setToken(remove: Bool) {
@@ -335,7 +499,7 @@ final class NavInstrument: NSObject, ObservableObject, @preconcurrency CLLocatio
     }
 
     private func loadTerrain() {
-        guard source != .off, visible, current, let center = fix?.point else { return }
+        guard !localOnly, source != .off, visible, current, let center = fix?.point else { return }
         if let grid = terrain, grid.origin.vector(to: center).meters < range * 0.26 { return }
         if let requested, requested.vector(to: center).meters < range * 0.32 { return }
         if let grid = terrain, grid.origin.vector(to: center).meters >= range * 0.4 { terrain = nil }

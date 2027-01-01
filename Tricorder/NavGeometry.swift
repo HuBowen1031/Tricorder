@@ -7,26 +7,51 @@ import simd
 struct SkyHorizon {
     private var alignment: simd_quatd?
     private var gravity: SIMD3<Double>?
+    private var automaticAlignment: simd_quatd?
+    private var steady = SIMD3<Double>.zero
+    private var count = 0
+    var automatic = true {
+        didSet { alignment = nil; resetHold() }
+    }
+
+    // Capture once per viewing session. Never continuously chase the tilt.
+    mutating func resetHold() {
+        automaticAlignment = nil
+        count = 0
+        steady = .zero
+    }
+
+    var settling: Bool { automatic && !isRelative && automaticAlignment == nil }
 
     var isRelative: Bool { alignment != nil }
 
     var angles: (pitch: Double, bank: Double)? {
         guard let gravity else { return nil }
-        let g = alignment?.act(gravity) ?? gravity
+        let g = (alignment ?? automaticAlignment)?.act(gravity) ?? gravity
         return (atan2(-g.y, hypot(g.x, g.z)) / GeoPoint.rad, atan2(g.x, -g.z) / GeoPoint.rad)
     }
 
     mutating func update(_ sample: SIMD3<Double>?) {
         guard let sample, (0.5...1.5).contains(simd_length(sample)) else {
             gravity = nil
+            if settling { resetHold() }
             return
         }
-        gravity = simd_normalize(sample)
+        let g = simd_normalize(sample)
+        gravity = g
+        guard settling else { return }
+        if count > 0 && simd_distance(g, simd_normalize(steady)) > 0.05 { resetHold() }
+        steady += g
+        count += 1
+        if count >= 10 {
+            automaticAlignment = simd_quatd(from: simd_normalize(steady), to: SIMD3(0,0,-1))
+        }
     }
 
     mutating func toggleZero() {
         if isRelative {
             alignment = nil
+            resetHold()
         } else if let gravity {
             alignment = simd_quatd(from: gravity, to: SIMD3(0, 0, -1))
         }
@@ -87,6 +112,7 @@ struct NavFix: Codable, Equatable {
     let date: Date
     let accuracy: Double
     var altitude: Double?
+    var verticalAccuracy: Double?
     var speed: Double?
     var course: Double?
     var newSegment = false
@@ -97,9 +123,37 @@ struct NavFix: Codable, Equatable {
     }
 }
 
-struct Trail {
+// Sum intervals inside each part. Ignore small vertical fluctuations, and
+// never count a change across missing readings or a recording break.
+struct HikeStats: Equatable {
+    private(set) var seconds: TimeInterval = 0
+    private(set) var ascent = 0.0
+    private(set) var descent = 0.0
+    private(set) var hasElevation = false
+    private var reference: Double?
+
+    mutating func add(_ fix: NavFix, after last: NavFix?) {
+        if let last, !fix.newSegment {
+            seconds += max(0, fix.date.timeIntervalSince(last.date))
+        } else { reference = nil }
+        guard let h = fix.altitude, (fix.verticalAccuracy ?? 0) <= 20 else {
+            reference = nil
+            return
+        }
+        guard let base = reference else { reference = h; return }
+        hasElevation = true
+        let delta = h - base
+        guard abs(delta) >= 5 else { return }
+        if delta > 0 { ascent += delta } else { descent -= delta }
+        reference = h
+    }
+}
+
+struct Trail: Equatable {
+    var unreadableRows = 0
     private(set) var samples: [NavFix] = []
     private(set) var distance = 0.0
+    private(set) var stats = HikeStats()
     private(set) var marks: [NavFix] = []
 
     mutating func append(_ fix: NavFix) {
@@ -110,17 +164,23 @@ struct Trail {
         if let last = samples.last, !fix.newSegment {
             distance += last.point.vector(to: fix.point).meters
         }
+        stats.add(fix, after: samples.last)
         samples.append(fix)
     }
 
-    func next(_ fix: NavFix, starting: Bool) -> NavFix? {
+    func next(_ fix: NavFix, starting: Bool, previousFix: NavFix? = nil) -> NavFix? {
         var item = fix
         guard let last = samples.last, !starting else { item.newSegment = true; return item }
         let elapsed = fix.date.timeIntervalSince(last.date)
         guard elapsed > 0 else { return nil }
         let d = last.point.vector(to: fix.point).meters
-        guard d >= max(3, min(18, 0.65 * max(fix.accuracy, last.accuracy))) else { return nil }
-        item.newSegment = elapsed > 90 || d > elapsed * 125 + fix.accuracy + last.accuracy
+        // A rest with continuous fixes is not a gap. Only bridge movement
+        // when both the GPS cadence and displacement are plausible on foot.
+        let prior = previousFix ?? last
+        let interval = fix.date.timeIntervalSince(prior.date)
+        let step = prior.point.vector(to: fix.point).meters
+        item.newSegment = interval > 90 || step > max(0, interval) * 8 + fix.accuracy + prior.accuracy
+        guard item.newSegment || d >= max(3, min(18, 0.65 * max(fix.accuracy, last.accuracy))) else { return nil }
         return item
     }
 }
@@ -133,8 +193,18 @@ struct TrailLog {
         var trail = Trail()
         guard FileManager.default.fileExists(atPath: file.path) else { return trail }
         let data = try Data(contentsOf: file)
+        let decoder = JSONDecoder()
+        var broken = false
         for row in data.split(separator: 10) {
-            if let item = try? JSONDecoder().decode(NavFix.self, from: row) { trail.append(item) }
+            guard var item = try? decoder.decode(NavFix.self, from: row),
+                  (-90...90).contains(item.point.lat), (-180...180).contains(item.point.lon),
+                  item.accuracy >= 0 else {
+                trail.unreadableRows += 1
+                broken = true
+                continue
+            }
+            if broken && item.mark == nil { item.newSegment = true; broken = false }
+            trail.append(item)
         }
         return trail
     }

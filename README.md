@@ -1,4 +1,4 @@
-# Tricorder 0.10
+# Tricorder 0.11
 
 **Disclaimer** — Tricorder is an independent project inspired by *Star Trek*. It is not affiliated with, sponsored by, or endorsed by CBS.
 
@@ -13,7 +13,7 @@ Native SwiftUI instruments for iPhone and iPad running iOS 17 or later. Open Tri
 | AIR | Local pressure in hPa and relative height in metres | Pressure or height |
 | LIDAR | Target range or two-point span in metres | Depth map or interactive 3D point cloud |
 | SOUND | Pitch, note, waveform, RMS and peak levels | Live spectrum and saved voice recordings with timed transcripts |
-| NAV | Heading, target bearing, speed and altitude | Saved trail and marks, 2D contours and 3D terrain |
+| NAV | Heading, target bearing, speed and altitude | Named hikes, offline retracing, 2D contours and 3D terrain |
 
 Swipe the instrument row horizontally to reach more tools on narrow screens. Tap TR-01 for the current instrument's instructions. The chart covers up to 12 seconds of active scanning for motion and 60 seconds for Air. Motion requests 15 samples per second. The barometer uses the system delivery rate. Graphs use sample timestamps.
 
@@ -25,19 +25,37 @@ Air may request Motion & Fitness permission. If access is unavailable, check Set
 
 Swipe to **NAV** and tap **Locate**. Allow precise location while using Tricorder. The header shows horizontal accuracy and heading. A gray dot or STALE status means the position is questionable. The app needs a fix within 15 seconds and horizontal accuracy of 50 m or better to start a track or save a mark.
 
-* **Track** saves a local breadcrumb trail. The coral line shows recorded movement. Recording continues across instruments and with the phone locked. Tap the red NAV indicator to return from another instrument. **Stop** ends background tracking. **Resume** adds a separate segment to the saved hike. Force-quitting ends recording.
-* **Mark** saves a numbered point at the current position. Tap the sliders on the left rail to select a mark or the start as the return target. The orange marker and dashed line show a direct bearing. Terrain, water and other obstacles may make this direction unsafe to walk. Follow the recorded path when retracing your steps. Inside the accuracy radius, the bearing is hidden.
+### Record and reopen a hike
+
+1. Tap **Hikes → New Hike**, enter a name and tap **Create**. Return to the map and tap **Track**. If no hike is selected, Track creates one named with the current date and time. Choose **Offline trail only** in Setup before locating to avoid online layers and region lookups.
+2. Tap the **flag** to save a numbered mark. Open **Hikes → Saved marks** and tap the pencil to name it. The coral line is the recorded trail. Tracking continues on other tabs and while locked. The red NAV indicator returns to the map. Force-quitting ends tracking.
+3. **Stop** pauses tracking. **Resume** starts a separate part. Large GPS gaps and implausible jumps also split the trail. Use **Finish hike** in Hikes to protect the route from accidental additions. **Reopen for tracking** allows you to resume it.
+4. **Hikes** shows the selected trail north-up, including its start, end and marks. Tap the pencil to rename it, or select a different hike below the overview. Stop recording or end Retrace before switching or deleting. Delete requires confirmation and affects only the selected hike.
+
+The overview uses mint for the start, coral for the end, orange for marks and white for your current fix when in view. Track time sums the intervals between saved points within each part. Estimated ascent and descent ignore changes below 5 m and skip readings with vertical uncertainty over 20 m. GPS noise can still affect the totals.
+
+The previous 0.10 trail appears as **Saved hike**. Tricorder keeps its original log in place and stores hikes in local Application Support, excluded from backups. An unreadable record creates a break in the route.
+
+### Retrace offline
+
+Stop recording. Open **Hikes** and tap **Retrace** for the part you want to follow back. Choose by start time and distance. Retrace uses local data and location updates with no basemap, geocoding or terrain requests. The outward trail stays unchanged. Live guidance runs while viewing NAV. Use **HDG / N UP** for heading-up or north-up, and **+ / −** or pinch to zoom.
+
+* Follow the **mint** path back. **To part start** measures distance along the selected part. **Off path** is the estimated distance from the recorded line. **Next** is a bearing to a point up to 12 m ahead on that line. A turn arrow appears when heading is available. Bearings are hidden within the position uncertainty.
+* At an ambiguous crossing, tap **Choose leg** and select by the time you passed the crossing and distance remaining. For an out-and-back hike the same place can occur more than once.
+* Stale fixes, accuracy worse than 25 m, ambiguous matches and off-trail positions suspend direction cues. Check the route overview in Hikes. A recording gap ends guidance. No connection between parts is inferred.
+* **End Retrace** returns to normal NAV and its previous online layer settings. For a single point, open **Hikes → Saved marks** and tap **Direct bearing to M1** for the mark you want. This also works on finished hikes with no recorded distance. The sliders button on the map’s left edge opens **Setup → Trail / Direct Bearing → Target** for Start or any mark. The orange dashed line can cross obstacles. Use the recorded path and check your surroundings.
+
+### Compass and SKY
+
 * **TN / MN** switches between true and magnetic headings and bearings. The map rotates with the top edge of the display. N UP indicates true heading is unavailable. Setup shows both headings, course over ground, coordinates and fix time.
 * **2D / 3D** switches between a contour map and the same elevation grid rendered as a point cloud. The outer ring shows the selected radius, the inner ring half of it. Pinch or use + and − to change radius from 100 m to 20 km. The compass sits below the 3D view. Adjust its viewing angle in Setup.
-* **GND / SKY** adds the phone horizon, ground speed in knots, altitude in feet and estimated vertical speed. In portrait, the flight display is above the map. In landscape, it is on the left. Hold the phone at your preferred angle and tap **ZERO** on the horizon to center pitch and bank. **RELATIVE ATTITUDE** indicates a custom reference. Tap **RESET** to restore the gravity reference. The setting lasts until reset or app restart and has no effect on compass heading or LEVEL. These are experimental displays. Do not use them for flight navigation.
-
-Tricorder keeps one hike with marks across launches in local Application Support, excluded from backups. To start fresh, stop recording, open Setup and confirm **Clear trail and marks**. This permanently removes that hike.
+* **GND / SKY** adds the phone horizon, ground speed in knots, altitude in feet and estimated vertical speed. In portrait, the flight display is above the map. In landscape, it is on the left. When opening SKY, hold the phone at your normal viewing angle for half a second. **Auto Zero** sets pitch and bank once and keeps that reference while you move. Tap **Zero** for a manual reference and **Reset** to return to the selected mode. A manual reference lasts until reset or app restart. Disable auto-zero in Setup for the original flat reference. These controls leave LEVEL and compass heading unchanged. Do not use these experimental displays for flight navigation.
 
 ### Map alignment and terrain
 
 Core Location fixes, saved tracks, bearings and terrain queries use WGS-84. Auto checks the country with Apple when needed and applies an approximate GCJ-02 offset to the MapKit center in mainland China. Terrain and tracks are drawn in a local east/north frame around that center. If roads appear shifted, check the WGS-84 and GCJ-02 overrides against a known landmark. Changing the display datum leaves the recorded coordinates untouched.
 
-The iPhone map uses Apple MapKit for roads and places. Turn it off in Setup to isolate contours. Map and terrain requests can reveal the area being viewed to their providers. The app does not upload a trail file. For location-only operation, disable MapKit and set terrain to Off before using Locate.
+The iPhone map uses Apple MapKit for roads and places. Turn it off in Setup to isolate contours. Map and terrain requests can reveal the area being viewed to their providers. The app does not upload a trail file. Use **Offline trail only** to disable online layers before using Locate.
 
 * **Mapzen** is the default option without a token. It uses [Mapzen Terrain Tiles on AWS](https://registry.opendata.aws/terrain-tiles/) with [source credits](https://github.com/tilezen/joerd/blob/master/docs/attribution.md).
 * **Cesium ion** uses Cesium World Terrain, asset 1. Choose it in Setup and enter a [read-only access token](https://ion.cesium.com/tokens) with assets:read permission limited to this asset. The app stores the token in the device Keychain. Never commit a token to the project. Remove it in Setup to return to Mapzen.
@@ -121,7 +139,7 @@ xcrun swiftc -parse-as-library Tricorder/{Acoustics,VoiceLog}.swift Tests/SoundC
 /tmp/sound-checks
 xcrun swiftc -parse-as-library Tricorder/{Acoustics,VoiceLog,SpectrumFrame,VoiceExport}.swift Tests/VoiceExportChecks.swift -o /tmp/voice-export-checks
 /tmp/voice-export-checks
-xcrun swiftc -parse-as-library Tricorder/{NavGeometry,NavTerrain}.swift Tests/NavChecks.swift -o /tmp/nav-checks
+xcrun swiftc -parse-as-library Tricorder/{NavGeometry,NavHikes,NavRetrace,NavTerrain}.swift Tests/NavChecks.swift -o /tmp/nav-checks
 /tmp/nav-checks
 checks=$(mktemp -d)
 cp Tricorder/Fonts/Antonio.ttf "$checks/"

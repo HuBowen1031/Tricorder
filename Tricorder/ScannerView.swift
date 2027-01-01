@@ -96,6 +96,7 @@ struct ScannerView: View {
         #endif
         .modifier(AirportDialogs(altimeter: altimeter,
                                  active: instrument == .air && display.page == .sensors && scanner.problem == nil))
+        .modifier(NavDialogs(nav: nav, active: display.page == .nav))
         .sheet(isPresented: $display.showDetails) {
             #if os(iOS)
             ScrollView { details }.background(.black)
@@ -314,12 +315,14 @@ struct ScannerView: View {
         VStack(alignment: .leading, spacing: 16) {
             if display.page == .nav {
                 Text("TR-01  /  NAV").font(.console(25)).foregroundStyle(Color.apricot)
-                Text("Locate starts the map, compass and terrain. Track saves a local trail even when the screen locks. Stop ends tracking. Resume starts a new segment. Mark drops a numbered point and sets it as the return target.")
-                Text("Tap the sliders to choose Start or a mark. The orange bearing and dashed line point directly to it. The coral line shows where you actually walked. The bearing disappears inside the accuracy radius.")
+                Text("Choose Hikes → New Hike or start with Locate and Track. The flag saves a mark. Tracking continues when locked. Stop pauses recording. Resume starts another part. Hikes lets you finish, rename, reopen and delete individual hikes.")
+                Text("After stopping, choose Hikes → Retrace to follow a saved part offline. Follow the mint line. The arrow indicates the next point. Remaining distance follows the path to this part’s start. HDG / N UP changes the map orientation.")
+                Text("At a crossing, tap Choose Leg and check the time and distance. Guidance stops at a gap and pauses off trail or with a poor fix.")
+                Text("For a single point, choose Hikes → Saved marks → Direct bearing. The orange dashed line points straight to the mark and can cross obstacles. Tap the pencil beside a mark to name it.")
                 Text("TN / MN changes true or magnetic reference. The white arrow points along the top edge of the screen. Without true heading the map stays north-up. Outer and inner rings show the selected range and half range.")
                 Text("2D / 3D switches contours and the terrain cloud. + and − change range. GND / SKY adds the phone horizon, ground speed in knots, altitude in feet and estimated vertical speed. For exploration only. Do not use for flight.")
-                Text("Hold the phone at your preferred angle and tap ZERO on the SKY horizon. Pitch and bank now read relative to that position. RESET restores the gravity reference. The reference clears when the app restarts.")
-                Text("Setup controls MapKit, mainland China alignment and terrain. Mapzen is the default. Select Cesium ion to enter a read-only token. Online maps and terrain need connectivity. Carry a backup on hikes.").foregroundStyle(Color.lilac)
+                Text("Hold the phone steady at your viewing angle for half a second when SKY opens. ZERO sets a manual reference. RESET restores auto-zero, or a flat reference if auto-zero is off in Setup.")
+                Text("Choose Offline trail only before Locate to disable online layers. Setup also controls MapKit, mainland China alignment and terrain. Mapzen is the default. Select Cesium ion to enter a read-only token. Online maps and terrain need connectivity. Carry a backup on hikes.").foregroundStyle(Color.lilac)
             } else if display.page == .sound {
                 Text("TR-01  /  SOUND").font(.console(25)).foregroundStyle(Color.apricot)
                 Text("Tap Listen for live analysis. Hold stops the microphone and keeps the last reading. Pitch estimates a single steady note from 50 to 1500 Hz. A4 is 440 Hz. The spectrum shows the strongest frequencies, including harmonics.")

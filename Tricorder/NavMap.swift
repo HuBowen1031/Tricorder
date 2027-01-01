@@ -97,7 +97,7 @@ struct GroundDisplay: View {
     @ObservedObject var nav: NavInstrument
     var body: some View {
         GeometryReader { geo in
-            let cloud = nav.threeD
+            let cloud = nav.threeD && !nav.localOnly
             let p = NavProjection(size: geo.size, range: nav.range, heading: nav.rotation, cloud: cloud)
             let origin = nav.mapCenter
             let grid = nav.terrain.flatMap { item in
@@ -108,7 +108,7 @@ struct GroundDisplay: View {
             ZStack {
                 Color(red: 0.022, green: 0.039, blue: 0.070)
                 #if os(iOS)
-                if let origin, !cloud && nav.showMap && abs(origin.lat) < 84 {
+                if let origin, nav.enabled, nav.fix != nil, !nav.localOnly, !cloud && nav.showMap && abs(origin.lat) < 84 {
                     RoadMap(center: nav.chinaMap ? origin.gcj : origin, heading: nav.rotation, range: nav.range, radius: p.radius)
                         .allowsHitTesting(false)
                 }
@@ -166,7 +166,24 @@ struct GroundDisplay: View {
                             last = point
                         }
                         ground.stroke(track, with: .color(.black.opacity(0.85)), lineWidth: 5)
-                        ground.stroke(track, with: .color(.melon), lineWidth: 2.8)
+                        ground.stroke(track, with: .color(.melon.opacity(nav.retrace == nil ? 1 : 0.6)), lineWidth: 2.8)
+                        if let route = nav.retrace, nav.returnState != .arrived, nav.returnState != .gap {
+                            var remaining = Path()
+                            let points = route.leg.points
+                            remaining.move(to: position(points[points.startIndex].point))
+                            let end = nav.returnState == .following ? route.match?.id ?? points.endIndex : points.endIndex
+                            for i in points.startIndex..<end { remaining.addLine(to: position(points[i].point)) }
+                            if nav.returnState == .following, let match = route.match {
+                                remaining.addLine(to: position(route.leg.point(at: match.remaining)))
+                            }
+                            ground.stroke(remaining, with: .color(.mint), style: StrokeStyle(lineWidth: 4, lineJoin: .round))
+                            if let point = nav.guidance {
+                                let to = position(point)
+                                let cue = Path(ellipseIn: CGRect(x:to.x-5,y:to.y-5,width:10,height:10))
+                                ground.stroke(cue, with: .color(.black), lineWidth: 3)
+                                ground.fill(cue, with: .color(.apricot))
+                            }
+                        }
                         if let target = nav.destination, current, nav.bearing != nil {
                             let to = position(target.point)
                             var guide = Path()
@@ -178,11 +195,22 @@ struct GroundDisplay: View {
                         for pin in pins {
                             let pos = position(pin.point)
                             guard hypot(pos.x-center.x,pos.y-center.y) > 16 else { continue }
-                            let label = pin.mark.map { "M\($0)" } ?? "S"
+                            let short = pin.mark.map { "M\($0)" } ?? "S"
                             let box = CGRect(x: pos.x-5,y: pos.y-5,width: 10,height: 10)
                             ground.fill(Path(ellipseIn: box), with: .color(.black))
                             ground.stroke(Path(ellipseIn: box), with: .color(.apricot), lineWidth: 2)
-                            drawText(label, &ground, at: CGPoint(x:pos.x+10,y:pos.y-12), tint:.apricot, font:12)
+                            let text = pin.mark.map { nav.markName($0) } ?? short
+                            // Keep long names away from the compass rim and the
+                            // position arrow. The library always has the full name.
+                            let label = radius >= 95 && text.count <= 16 &&
+                                hypot(pos.x-center.x,pos.y-center.y) < radius - 50 ? text : short
+                            let dx = pos.x > center.x ? -13.0 : 13.0
+                            let dy = pos.y < center.y - radius * 0.5 ? 11.0 : -12.0
+                            let tag = CGPoint(x: pos.x + dx, y: pos.y + dy)
+                            let clearance = hypot(tag.x-center.x,tag.y-center.y)
+                            if cloud || (clearance > 19 && clearance < radius - 12) {
+                                drawText(label, &ground, at:tag, tint:.apricot, font:12)
+                            }
                         }
                         if let fix = nav.fix {
                             if !cloud, current {
@@ -199,6 +227,11 @@ struct GroundDisplay: View {
                                     a.addLine(to: CGPoint(x:center.x,y:center.y+5))
                                     a.addLine(to: CGPoint(x:center.x+9,y:center.y+10))
                                     a.closeSubpath()
+                                }
+                                if nav.fixedNorth, let heading = nav.trueHeading {
+                                    arrow = arrow.applying(CGAffineTransform(translationX: center.x, y: center.y)
+                                        .rotated(by: heading * GeoPoint.rad)
+                                        .translatedBy(x: -center.x, y: -center.y))
                                 }
                             }
                             ground.stroke(arrow, with: .color(.black), lineWidth: 4)
@@ -229,7 +262,7 @@ struct GroundDisplay: View {
                 if NavInstrument.ranges.indices.contains(nav.zoom+step) { nav.zoom += step }
             })
             .overlay(alignment: .topTrailing) {
-                if nav.trueHeading == nil, origin != nil {
+                if nav.trueHeading == nil || nav.fixedNorth, origin != nil {
                     Text("N UP").font(.console(13)).foregroundStyle(Color.apricot).padding(4).background(.black)
                 }
             }
