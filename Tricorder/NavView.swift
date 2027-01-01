@@ -1,0 +1,341 @@
+import SwiftUI
+
+struct NavView: View {
+    @ObservedObject var nav: NavInstrument
+    let wide: Bool
+    let compact: Bool
+    let height: CGFloat
+
+    var body: some View {
+        VStack(spacing: compact ? 5 : 10) {
+            GeometryReader { geo in
+                let rail: CGFloat = geo.size.width < 365 ? 38 : 44
+                HStack(spacing: 8) {
+                    VStack(spacing: 4) {
+                        Color.apricot.frame(height: 32).opacity(0)
+                        switcher(nav.magnetic ? "MN" : "TN", "Change north reference", .lilac) { nav.magnetic.toggle() }
+                        switcher(nav.threeD ? "3D" : "2D", "Change terrain view", .iris) { nav.threeD.toggle() }
+                        switcher(nav.sky ? "SKY" : "GND", "Change ground or sky mode", .apricot) { nav.sky.toggle() }
+                        Button { nav.settings = true } label: {
+                            Image(systemName: "slider.horizontal.3").font(.system(size: 18, weight:.semibold))
+                                .frame(maxWidth:.infinity, minHeight: 44, maxHeight: 58)
+                                .background(Color.melon, in: UnevenRoundedRectangle(bottomLeadingRadius: 22))
+                        }.buttonStyle(.plain).accessibilityLabel("NAV setup and saved marks")
+                    }.foregroundStyle(.black).frame(width: rail)
+                    VStack(spacing: compact ? 2 : 5) {
+                        header.frame(height: compact ? 26 : 34)
+                        let layout = wide ? AnyLayout(HStackLayout(spacing: 10)) : AnyLayout(VStackLayout(spacing: 6))
+                        layout {
+                            if nav.sky {
+                                FlightPanel(attitude: nav.attitude, nav: nav)
+                                    .frame(width: wide ? (geo.size.width - rail - 18) * 0.44 : nil,
+                                           height: wide ? nil : min(210, height * 0.32))
+                            }
+                            VStack(spacing: 0) {
+                                GroundDisplay(nav: nav)
+                                if nav.threeD { HeadingTape(heading: nav.heading, bearing: nav.bearing) }
+                            }
+                        }
+                        .frame(maxHeight:.infinity)
+                        .clipped()
+                        footer
+                    }.padding(.top, 11)
+                }
+                .background(alignment: .top) {
+                    Elbow(rail: rail).fill(Color.apricot).frame(height:32)
+                        .overlay(alignment:.topTrailing) {
+                            HStack(spacing:4) {
+                                Color.iris.frame(width:64)
+                                Color.lilac.frame(width:36)
+                            }.frame(height:9).padding(.leading,4).background(.black)
+                        }
+                }
+            }.frame(height: height)
+            controls.frame(height:compact ? 46 : 52)
+        }
+        .sheet(isPresented:$nav.settings, onDismiss: { nav.keyInput = "" }) { NavSetup(nav:nav) }
+        .alert("Navigation", isPresented: Binding(get:{nav.error != nil && !nav.settings}, set:{ if !$0 { nav.error = nil }})) {
+            Button("OK") { nav.error = nil }
+        } message: { Text(nav.error ?? "") }
+    }
+
+    private func switcher(_ title: String, _ label: String, _ tint: Color, _ action: @escaping () -> Void) -> some View {
+        Button(action:action) {
+            Text(title).font(.console(17)).frame(maxWidth:.infinity,maxHeight:.infinity)
+                .background(tint).contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityLabel(label).accessibilityValue(title)
+    }
+
+    private var header: some View {
+        HStack(spacing: 6) {
+            Text("NAV / " + (nav.sky ? "SKY" : "GROUND") + (nav.threeD ? " 3D" : " 2D"))
+                .foregroundStyle(Color.apricot).font(.console(compact ? 17 : 20))
+            Spacer(minLength: 2)
+            Text(nav.current ? String(format:"±%.0f m",nav.fix?.accuracy ?? 0) : nav.status)
+                .foregroundStyle(nav.current ? Color.mint : Color.melon).font(.console(14))
+            Text(NavPrint.angle(nav.heading) + (nav.magnetic ? " M" : " T"))
+                .font(.console(compact ? 20 : 24)).foregroundStyle(Color.ice)
+        }.lineLimit(1).minimumScaleFactor(0.6)
+    }
+
+    private var footer: some View {
+        VStack(spacing: compact ? 2 : 5) {
+            Button { nav.settings = true } label: {
+                HStack(spacing:5) {
+                    if !nav.enabled {
+                        Text(nav.status == "LOCATION OFF" ? "ENABLE LOCATION IN SETTINGS" : "LOCAL TRAIL  •  SETUP")
+                    } else if !nav.terrainStatus.isEmpty {
+                        Text(nav.terrainStatus)
+                    } else if let terrain = nav.terrain {
+                        Text(terrain.source == .ion ? "CESIUM ION" : "MAPZEN")
+                        if !nav.threeD { Text("•  Δ \(Int(terrain.interval)) m") }
+                    } else { Text("TERRAIN OFF") }
+                    Spacer(minLength: 1)
+                    if nav.tracking { Text("● REC").foregroundStyle(Color.melon) }
+                    Text("RNG " + NavPrint.length(nav.range))
+                }.font(.console(13)).foregroundStyle(Color.lilac).frame(minHeight:17)
+            }.buttonStyle(.plain)
+            HStack(spacing: 8) {
+                metric("ALT", nav.fix?.altitude.map { String(format:"%.0f m",$0) } ?? "—")
+                metric("SPEED", nav.current ? nav.fix?.speed.map { String(format:"%.1f km/h", $0*3.6) } ?? "—" : "—")
+                metric("TRAIL", NavPrint.length(nav.trail.distance))
+                Button { nav.settings = true } label: {
+                    if let v = nav.vector {
+                        metric(nav.markTitle + " " + (nav.current ? NavPrint.angle(nav.bearing) : "—"),
+                               NavPrint.length(v.meters), tint: .apricot)
+                    } else {
+                        metric("Δ ALT", nav.deltaHeight.map { String(format:"%+.0f m",$0) } ?? "—")
+                    }
+                }.buttonStyle(.plain)
+            }
+        }.lineLimit(1).minimumScaleFactor(0.55)
+    }
+
+    private func metric(_ title: String, _ value: String, tint: Color = .ice) -> some View {
+        let stack = compact ? AnyLayout(HStackLayout(spacing: 4)) : AnyLayout(VStackLayout(alignment:.leading,spacing:1))
+        return stack {
+            Text(title).font(.console(13)).foregroundStyle(Color.iris)
+            Text(value).font(.console(compact ? 16 : 19)).foregroundStyle(tint)
+        }.frame(maxWidth:.infinity,alignment:.leading)
+    }
+
+    private var controls: some View {
+        HStack(spacing:6) {
+            ForEach([-1,1], id: \.self) { step in
+                let valid = NavInstrument.ranges.indices.contains(nav.zoom+step)
+                Button { if valid { nav.zoom += step } } label: {
+                    Image(systemName: step < 0 ? "plus" : "minus").font(.system(size:17,weight:.bold))
+                        .frame(width:44).frame(maxHeight:.infinity).background(Color.iris,in:Capsule())
+                }.accessibilityLabel(step < 0 ? "Zoom in" : "Zoom out").disabled(!valid).opacity(valid ? 1 : 0.4)
+            }
+            Button { nav.mark() } label: {
+                Label("MARK",systemImage:"flag.fill").frame(maxWidth:.infinity,maxHeight:.infinity)
+                    .background(Color.lilac,in:Capsule())
+            }.disabled(!nav.current).opacity(nav.current ? 1 : 0.5)
+            Button {
+                if nav.tracking || nav.current { nav.toggleTracking() }
+                else { nav.request() }
+            } label: {
+                let title = nav.tracking ? "STOP" : nav.current ? (nav.trail.samples.isEmpty ? "TRACK" : "RESUME") : "LOCATE"
+                let symbol = nav.tracking ? "stop.fill" : nav.current ? "record.circle" : "location.fill"
+                Label(title,systemImage:symbol).frame(maxWidth:.infinity,maxHeight:.infinity)
+                    .background(nav.tracking ? Color.melon : .apricot,in:Capsule())
+            }
+        }.buttonStyle(.plain).foregroundStyle(.black).font(.console(18)).lineLimit(1).minimumScaleFactor(0.6)
+    }
+}
+
+private struct FlightPanel: View {
+    @ObservedObject var attitude: SkyAttitude
+    @ObservedObject var nav: NavInstrument
+    var body: some View {
+        HStack(spacing: 3) {
+            tape(nav.current ? nav.fix?.speed.map { $0 * 1.943844 } : nil, label:"GS • KT", step:10)
+            VStack(spacing:2) {
+                let level = attitude.horizon
+                Text(level.isRelative ? "RELATIVE ATTITUDE" : "DEVICE ATTITUDE")
+                    .font(.console(12)).foregroundStyle(level.isRelative ? Color.apricot : Color.iris)
+                Canvas { ctx, size in
+                    let mid = CGPoint(x:size.width/2,y:size.height/2)
+                    guard let (pitch, bank) = level.angles else {
+                        ctx.draw(Text("NO ATTITUDE").font(.console(14)).foregroundColor(.lilac),at:mid)
+                        return
+                    }
+                    var world = ctx
+                    world.translateBy(x:mid.x,y:mid.y)
+                    world.rotate(by:.degrees(-bank))
+                    let unit = size.height/65
+                    world.translateBy(x:0,y:pitch*unit)
+                    let extent = (size.width+size.height)*3
+                    world.fill(Path(CGRect(x:-extent,y:-extent,width:extent*2,height:extent)),with:.color(Color(red:0.06,green:0.27,blue:0.52)))
+                    world.fill(Path(CGRect(x:-extent,y:0,width:extent*2,height:extent)),with:.color(Color(red:0.36,green:0.18,blue:0.1)))
+                    for i in stride(from:-90,through:90,by:5) {
+                        let y = -Double(i)*unit
+                        let half = i == 0 ? extent : i%10 == 0 ? 22.0 : 10.0
+                        world.fill(Path(CGRect(x:-half,y:y,width:2*half,height:i == 0 ? 2:1)),with:.color(.ice))
+                        if i != 0 && i%10 == 0 {
+                            world.draw(Text(String(abs(i))).font(.console(10)).foregroundColor(.ice),at:CGPoint(x:32,y:y))
+                        }
+                    }
+                    for k in [-1.0,1.0] {
+                        var wing = Path()
+                        wing.move(to:CGPoint(x:mid.x+k*8,y:mid.y+6))
+                        wing.addLine(to:CGPoint(x:mid.x+k*8,y:mid.y))
+                        wing.addLine(to:CGPoint(x:mid.x+k*size.width*0.33,y:mid.y))
+                        ctx.stroke(wing,with:.color(.black),lineWidth:5)
+                        ctx.stroke(wing,with:.color(.apricot),lineWidth:2.5)
+                    }
+                    ctx.fill(Path(ellipseIn:CGRect(x:mid.x-2,y:mid.y-2,width:4,height:4)),with:.color(.apricot))
+                }.clipShape(RoundedRectangle(cornerRadius:12))
+                .overlay(alignment: .topLeading) {
+                    Button { attitude.horizon.toggleZero() } label: {
+                        Text(level.isRelative ? "RESET" : "ZERO")
+                            .font(.console(13)).foregroundStyle(.black)
+                            .frame(width: 42, height: 22)
+                            .background(level.isRelative ? Color.apricot : Color.lilac, in: Capsule())
+                            .frame(width: 54, height: 44, alignment: .top)
+                            .padding(.top, 6).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(level.isRelative ? "Restore gravity reference" : "Set current attitude to zero")
+                    .disabled(level.angles == nil && !level.isRelative)
+                    .opacity(level.angles != nil || level.isRelative ? 1 : 0.4)
+                }
+                Text(nav.climb.map { String(format:"V/S  %+.0f FT/MIN",$0*196.85) } ?? "V/S  —").font(.console(12)).foregroundStyle(Color.mint)
+            }
+            tape(nav.current ? nav.fix?.altitude.map { $0 * 3.28084 } : nil, label:"ALT • FT", step:100)
+        }.lineLimit(1).minimumScaleFactor(0.55)
+    }
+
+    private func tape(_ value: Double?, label: String, step: Double) -> some View {
+        VStack(spacing:2) {
+            Text(label).font(.console(12)).foregroundStyle(Color.iris)
+            Canvas { ctx,size in
+                let mid = size.height/2, x = size.width/2
+                if let value {
+                    let level = floor(value/step)
+                    for tick in -5...5 {
+                        let v = (level+Double(tick))*step
+                        let y = mid + (value-v) / step * max(20,size.height/5)
+                        if step > 10 || v >= 0 {
+                            ctx.draw(Text(String(Int(v))).font(.console(12)).foregroundColor(.ice),at:CGPoint(x:x,y:y))
+                        }
+                    }
+                }
+                let box = Path(CGRect(x:1,y:mid-12,width:size.width-2,height:24))
+                ctx.fill(box,with:.color(.black))
+                ctx.stroke(box,with:.color(.apricot),lineWidth:1)
+                ctx.draw(Text(value.map { String(format:"%.0f",$0) } ?? "—").font(.console(16)).foregroundColor(.mint),
+                         at:CGPoint(x:x,y:mid))
+            }.background(Color.iris.opacity(0.13)).clipped()
+            Color.clear.frame(height:14)
+        }.frame(width:46)
+    }
+}
+
+private struct NavSetup: View {
+    @ObservedObject var nav: NavInstrument
+    var body: some View {
+        VStack(spacing:12) {
+            HStack {
+                Text("NAV   /   SETUP").font(.console(24)).foregroundStyle(Color.apricot)
+                Spacer()
+                Button("DONE") { nav.settings = false }.font(.console(18)).buttonStyle(.borderedProminent)
+                    .tint(.lilac).foregroundStyle(.black)
+            }
+            ScrollView {
+                VStack(alignment:.leading,spacing:14) {
+                    if let error = nav.error {
+                        Button { nav.error = nil } label: { Text(error + "  ×").foregroundStyle(Color.melon) }
+                    }
+                    section("POSITION   /   WGS-84")
+                    if let fix = nav.fix {
+                        Text(String(format:"%.6f, %.6f   ±%.0f m",fix.point.lat,fix.point.lon,fix.accuracy))
+                            .monospacedDigit().textSelection(.enabled)
+                        Text(nav.status + "  •  " + fix.date.formatted(date:.abbreviated,time:.standard))
+                        Text("True " + NavPrint.angle(nav.trueHeading) + "    Magnetic " + NavPrint.angle(nav.magHeading))
+                        Text("Course " + NavPrint.angle(fix.course) + "    Heading accuracy ±" + NavPrint.angle(nav.headingAccuracy))
+                    } else {
+                        Text("Locate uses your position for the map and terrain. Only Track saves a trail, including when locked. Stop ends background tracking.")
+                    }
+                    if nav.status == "LOCATION OFF" {
+                        Text("Allow location access for Tricorder in system settings. Turn on Precise Location for a usable trail.").foregroundStyle(Color.melon)
+                    }
+                    section("TRAIL   /   RETURN TARGET")
+                    Text("\(nav.trail.samples.count) points  •  \(NavPrint.length(nav.trail.distance))  •  \(nav.trail.marks.count) marks")
+                    if !nav.trail.samples.isEmpty || !nav.trail.marks.isEmpty {
+                        Menu {
+                            if let first = nav.trail.samples.first {
+                                Button("Start  •  " + first.date.formatted()) { nav.target = 0 }
+                            }
+                            ForEach(nav.trail.marks, id: \.mark) { item in
+                                if let n = item.mark {
+                                    Button("M\(n)  •  " + item.date.formatted()) { nav.target = n }
+                                }
+                            }
+                        } label: {
+                            Label("Target  •  " + nav.markTitle, systemImage:"flag.fill")
+                        }
+                        if let dest = nav.destination {
+                            Text(String(format:"%.6f, %.6f",dest.point.lat,dest.point.lon)).monospacedDigit()
+                        }
+                        if nav.tracking {
+                            Button("Stop tracking") { nav.stop() }.foregroundStyle(Color.melon)
+                        } else {
+                            Button("Clear trail and marks…") { nav.clearPrompt = true }.foregroundStyle(Color.melon)
+                        }
+                    }
+                    Text("Mark saves your current position. The dashed line and bearing point straight to the selected target. Follow your recorded trail around obstacles.")
+                    section("BASEMAP   /   2D")
+                    Toggle("MapKit roads and places",isOn:$nav.showMap)
+                    if nav.showMap {
+                        Picker("Map coordinates",selection:$nav.datum) {
+                            ForEach(NavDatum.allCases,id:\.self) { Text($0.rawValue).tag($0) }
+                        }.pickerStyle(.segmented)
+                        Text("Display uses " + (nav.chinaMap ? "GCJ-02" : "WGS-84") + ". Auto checks the country with Apple. If roads appear offset in mainland China, switch the display datum here. Tracks and terrain always use WGS-84.")
+                    }
+                    section("TERRAIN")
+                    Picker("Terrain source",selection:$nav.source) {
+                        ForEach(TerrainSource.allCases,id:\.self) { Text($0.rawValue).tag($0) }
+                    }.pickerStyle(.segmented)
+                    Text("The selected provider receives requests for tiles covering the area around you. Tricorder keeps your track and marks on this device.")
+                    if nav.source != .off {
+                        if let terrain = nav.terrain {
+                            Text(terrain.credits).font(.caption).foregroundStyle(Color.lilac)
+                        }
+                        if nav.source == .publicDEM {
+                            Link("Mapzen Terrain Tiles • sources and credits",destination:URL(string:"https://github.com/tilezen/joerd/blob/master/docs/attribution.md")!)
+                        }
+                        if !nav.terrainStatus.isEmpty { Text(nav.terrainStatus).foregroundStyle(Color.melon) }
+                        Button("Reload terrain") { nav.reload() }
+                        Text("3D viewing angle  •  \(Int(nav.tilt))°")
+                        Slider(value:$nav.tilt, in:20...80)
+                    }
+                    if nav.source == .ion || nav.hasKey {
+                        Text("Cesium World Terrain uses asset 1. Use a read-only ion token limited to that asset. It stays in Keychain on this device.")
+                        SecureField(nav.hasKey ? "Replace ion token" : "Paste ion token",text:$nav.keyInput)
+                            .textFieldStyle(.roundedBorder).autocorrectionDisabled()
+                        HStack {
+                            Button("Save token") { nav.setToken(remove:false) }.disabled(nav.keyInput.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+                            Spacer()
+                            if nav.hasKey { Button("Remove token") { nav.setToken(remove:true) }.foregroundStyle(Color.melon) }
+                        }
+                        Link("Cesium ion access tokens",destination:URL(string:"https://ion.cesium.com/tokens")!)
+                    }
+                    Text("Terrain resolution varies. SKY shows phone attitude and GPS estimates for exploration only. Do not use it for flight navigation.")
+                        .foregroundStyle(Color.lilac)
+                }.font(.system(size:15)).frame(maxWidth:.infinity,alignment:.leading)
+            }
+        }.padding(20).background(.black).preferredColorScheme(.dark).foregroundStyle(Color.ice).tint(.apricot)
+        #if os(macOS)
+        .frame(width:440,height:540)
+        #endif
+        .alert("Clear the saved trail and all marks?",isPresented:$nav.clearPrompt) {
+            Button("Cancel",role:.cancel) {}
+            Button("Clear",role:.destructive) { nav.clear() }
+        } message: { Text("This cannot be undone.") }
+    }
+    private func section(_ title: String) -> some View {
+        Text(title).font(.console(18)).foregroundStyle(Color.iris).padding(.top,6)
+    }
+}

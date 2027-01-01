@@ -1,13 +1,20 @@
 import SwiftUI
+#if os(iOS)
+import AVFoundation
+#endif
 
 private final class DisplaySettings: ObservableObject {
     @Published var channel = Channel.total
     @Published var showDetails = false
-    @Published var lidar = false
+    enum Page { case sensors, lidar, sound, nav }
+    @Published var page: Page = .sensors
+    var lidar: Bool { page == .lidar }
 }
 
 struct ScannerView: View {
     @StateObject private var scanner: SensorScanner
+    @StateObject private var nav = NavInstrument()
+    @StateObject private var sound = SoundInstrument()
     @StateObject private var altimeter = AirportAltimeter()
     @Environment(\.scenePhase) private var phase
     @StateObject private var display: DisplaySettings
@@ -18,7 +25,7 @@ struct ScannerView: View {
 
     init(preview: Bool = false, instrument: Instrument = .magnetic, lidar: Bool = false) {
         let settings = DisplaySettings()
-        settings.lidar = lidar
+        settings.page = lidar ? .lidar : .sensors
         _display = StateObject(wrappedValue: settings)
         _scanner = StateObject(wrappedValue: SensorScanner(instrument: instrument, preview: preview))
     }
@@ -33,7 +40,11 @@ struct ScannerView: View {
             let dashboard = VStack(spacing: compact ? 5 : 10) {
                     masthead(wide: wide).frame(height: compact ? 44 : 50)
                     if !wide { selector }
-                    if display.lidar {
+                    if display.page == .nav {
+                        NavView(nav: nav, wide: wide, compact: compact, height: height)
+                    } else if display.page == .sound {
+                        SoundView(sound: sound, wide: wide, compact: compact, height: height)
+                    } else if display.lidar {
                         DepthView(wide: wide, compact: compact, height: height, showingHelp: display.showDetails)
                     } else {
                         let layout = wide ? AnyLayout(HStackLayout(spacing: 14)) : AnyLayout(VStackLayout(spacing: 5))
@@ -60,11 +71,31 @@ struct ScannerView: View {
         }
         .background(Color.black.ignoresSafeArea())
         .foregroundStyle(Color.ice)
-        .onAppear { scanner.setActive(phase == .active && !display.lidar) }
-        .onChange(of: phase) { _, value in scanner.setActive(value == .active && !display.lidar) }
-        .onDisappear { scanner.setActive(false) }
+        .onAppear { scanner.setActive(phase == .active && display.page == .sensors) }
+        .onChange(of: phase) { _, value in
+            scanner.setActive(value == .active && display.page == .sensors)
+            if value == .background { sound.leave() }
+            if display.page == .nav && value != .inactive { nav.setVisible(value == .active) }
+        }
+        .onDisappear { scanner.setActive(false); sound.leave(); nav.setVisible(false) }
+        .onChange(of: display.page) { previous, next in
+            if previous == .nav || next == .nav { nav.setVisible(next == .nav && phase == .active) }
+        }
+        .onChange(of: display.showDetails) { _, open in
+            if open && display.page == .sound { sound.stopAudio() }
+        }
+        #if os(iOS)
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { event in
+            if let type = event.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+               type == AVAudioSession.InterruptionType.began.rawValue { sound.stopAudio() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)) { event in
+            if let reason = event.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
+               reason == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue { sound.stopAudio() }
+        }
+        #endif
         .modifier(AirportDialogs(altimeter: altimeter,
-                                 active: instrument == .air && !display.lidar && scanner.problem == nil))
+                                 active: instrument == .air && display.page == .sensors && scanner.problem == nil))
         .sheet(isPresented: $display.showDetails) {
             #if os(iOS)
             ScrollView { details }.background(.black)
@@ -74,19 +105,54 @@ struct ScannerView: View {
         }
     }
 
+    private var selectedTab: String {
+        switch display.page {
+        case .sensors: instrument.rawValue
+        case .lidar: "LIDAR"
+        case .sound: "SOUND"
+        case .nav: "NAV"
+        }
+    }
+
     private var selector: some View {
-        HStack(spacing: 4) {
-            ForEach(Instrument.allCases) { option in
-                tab(option.rawValue, title: option.title, selected: !display.lidar && option == instrument) {
-                    display.channel = option.channels[0]
-                    if option == instrument { scanner.reset() } else { scanner.select(option) }
-                    display.lidar = false
-                    scanner.setActive(phase == .active)
+        GeometryReader { geo in
+            let count = CGFloat(Instrument.allCases.count + 3)
+            // Leave part of the next tab visible as a scrolling cue.
+            let available = geo.size.width + 6
+            let visible = available >= count * 78 ? count : max(3.4, floor(available / 78 - 0.4) + 0.4)
+            let width = max(72, available / visible - 6)
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(Instrument.allCases) { option in
+                            tab(option.rawValue, title: option.title, selected: selectedTab == option.rawValue) {
+                                if display.page == .sound { sound.leave() }
+                                display.channel = option.channels[0]
+                                if option == instrument { scanner.reset() } else { scanner.select(option) }
+                                display.page = .sensors
+                                scanner.setActive(phase == .active)
+                            }.frame(width: width).id(option.rawValue)
+                        }
+                        tab("LIDAR", title: "LiDAR depth scanner", selected: display.lidar) {
+                            if display.page == .sound { sound.leave() }
+                            scanner.setActive(false)
+                            display.page = .lidar
+                        }.frame(width: width).id("LIDAR")
+                        tab("SOUND", title: "Sound", selected: display.page == .sound) {
+                            scanner.setActive(false)
+                            display.page = .sound
+                        }.frame(width: width).id("SOUND")
+                        tab(nav.tracking ? "● NAV" : "NAV", title: "Navigation", selected: display.page == .nav) {
+                            if display.page == .sound { sound.leave() }
+                            scanner.setActive(false)
+                            display.page = .nav
+                        }.frame(width: width).id("NAV")
+                    }
                 }
-            }
-            tab("LIDAR", title: "LiDAR depth scanner", selected: display.lidar) {
-                scanner.setActive(false)
-                display.lidar = true
+                .onChange(of: geo.size.width, initial: true) { _, _ in proxy.scrollTo(selectedTab, anchor: .center) }
+                .onChange(of: selectedTab) { _, id in
+                    withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(id, anchor: .center) }
+                }
             }
         }.frame(height: 44)
     }
@@ -116,8 +182,17 @@ struct ScannerView: View {
                     .frame(height: 32).background(Color.lilac, in: Capsule())
                     .frame(minHeight: 44).contentShape(Rectangle())
             }.fixedSize().accessibilityLabel("About this scanner").buttonStyle(.plain)
+            if nav.tracking && display.page != .nav {
+                Button {
+                    if display.page == .sound { sound.leave() }
+                    scanner.setActive(false)
+                    display.page = .nav
+                } label: {
+                    Text("● NAV").font(.console(15)).foregroundStyle(Color.melon).frame(minWidth:44,minHeight:44)
+                }.buttonStyle(.plain).accessibilityLabel("Tracking active. Return to navigation")
+            }
             if wide {
-                selector.frame(maxWidth: 500)
+                selector.frame(maxWidth: 620)
             }
             Rectangle().fill(Color.iris).frame(minWidth: 8, maxWidth: wide ? 100 : nil).frame(height: 13)
             Rectangle().fill(Color.melon).frame(width: 16, height: 13)
@@ -237,7 +312,21 @@ struct ScannerView: View {
 
     private var details: some View {
         VStack(alignment: .leading, spacing: 16) {
-            if display.lidar {
+            if display.page == .nav {
+                Text("TR-01  /  NAV").font(.console(25)).foregroundStyle(Color.apricot)
+                Text("Locate starts the map, compass and terrain. Track saves a local trail even when the screen locks. Stop ends tracking. Resume starts a new segment. Mark drops a numbered point and sets it as the return target.")
+                Text("Tap the sliders to choose Start or a mark. The orange bearing and dashed line point directly to it. The coral line shows where you actually walked. The bearing disappears inside the accuracy radius.")
+                Text("TN / MN changes true or magnetic reference. The white arrow points along the top edge of the screen. Without true heading the map stays north-up. Outer and inner rings show the selected range and half range.")
+                Text("2D / 3D switches contours and the terrain cloud. + and − change range. GND / SKY adds the phone horizon, ground speed in knots, altitude in feet and estimated vertical speed. For exploration only. Do not use for flight.")
+                Text("Hold the phone at your preferred angle and tap ZERO on the SKY horizon. Pitch and bank now read relative to that position. RESET restores the gravity reference. The reference clears when the app restarts.")
+                Text("Setup controls MapKit, mainland China alignment and terrain. Mapzen is the default. Select Cesium ion to enter a read-only token. Online maps and terrain need connectivity. Carry a backup on hikes.").foregroundStyle(Color.lilac)
+            } else if display.page == .sound {
+                Text("TR-01  /  SOUND").font(.console(25)).foregroundStyle(Color.apricot)
+                Text("Tap Listen for live analysis. Hold stops the microphone and keeps the last reading. Pitch estimates a single steady note from 50 to 1500 Hz. A4 is 440 Hz. The spectrum shows the strongest frequencies, including harmonics.")
+                Text("RMS and peak use dBFS, relative to digital full scale. They depend on microphone gain and cannot measure calibrated room loudness in dB SPL.").foregroundStyle(Color.lilac)
+                Text("In Voice, choose the spoken language, record, then stop to save and transcribe. A language model may need to download first. Speech stays on this device. Tap a timestamp to play from there. Choose another language and tap Transcribe to try again.")
+                Text("Leaving Sound, opening help, or backgrounding stops capture. Interrupted recordings are saved without automatic transcription. Use the recordings menu to reopen them.")
+            } else if display.lidar {
                 Text("TR-01  /  LIDAR").font(.console(25)).foregroundStyle(Color.apricot)
                 Text("Aim the rear sensor at a surface. Tap a point for its range from the camera. Warm colors indicate nearby surfaces. Dark blue indicates farther surfaces. Black areas have no reliable reading.")
                 Text("Freeze the map and tap A and B to estimate their straight-line separation in 3D. A third tap starts again. Clear removes the markers. Resume restarts the sensor.")
@@ -263,7 +352,7 @@ struct ScannerView: View {
                          (instrument == .rotation ? " The scope uses a minimum range of 15°/s to reduce jitter." : ""))
                 }
                 Text("The graph shows up to \(Int(instrument.window)) seconds of active scanning. Reset and switching instruments both begin a new trace.")
-                Text("Only the selected instrument runs. Measurements stay in memory.").foregroundStyle(Color.lilac)
+                Text("Motion and pressure readings stay in memory. An active NAV track keeps recording until you stop it.").foregroundStyle(Color.lilac)
                 #if os(iOS) && !targetEnvironment(simulator)
                 if scanner.demo {
                     Button("Retry live sensor") { scanner.retrySensor(); display.showDetails = false }

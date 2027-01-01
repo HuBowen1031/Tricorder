@@ -1,8 +1,8 @@
-# Tricorder 0.8
+# Tricorder 0.10
 
 **Disclaimer** — Tricorder is an independent project inspired by *Star Trek*. It is not affiliated with, sponsored by, or endorsed by CBS.
 
-Native SwiftUI instruments for iPhone and iPad running iOS 17 or later. Open Tricorder.xcodeproj in Xcode 16 or later, select your signing team and physical iPhone, and press Command-R. The macOS build uses generated data marked DEMO. No package dependencies are required.
+Native SwiftUI instruments for iPhone and iPad running iOS 17 or later. Open Tricorder.xcodeproj in Xcode 16 or later, select your signing team and physical iPhone, and press Command-R. The macOS build uses generated motion, pressure and depth data marked DEMO. Sound uses the real microphone on both platforms. No package dependencies are required.
 
 | Tab | Readout | History |
 | --- | --- | --- |
@@ -12,12 +12,49 @@ Native SwiftUI instruments for iPhone and iPad running iOS 17 or later. Open Tri
 | LEVEL | Tilt from the screen facing upward | Tilt, pitch or roll in degrees |
 | AIR | Local pressure in hPa and relative height in metres | Pressure or height |
 | LIDAR | Target range or two-point span in metres | Depth map or interactive 3D point cloud |
+| SOUND | Pitch, note, waveform, RMS and peak levels | Live spectrum and saved voice recordings with timed transcripts |
+| NAV | Heading, target bearing, speed and altitude | Saved trail and marks, 2D contours and 3D terrain |
 
-Tap TR-01 for the current instrument's instructions. The chart covers up to 12 seconds of active scanning for motion and 60 seconds for Air. Motion requests 15 samples per second. The barometer uses the system delivery rate. Graphs use sample timestamps.
+Swipe the instrument row horizontally to reach more tools on narrow screens. Tap TR-01 for the current instrument's instructions. The chart covers up to 12 seconds of active scanning for motion and 60 seconds for Air. Motion requests 15 samples per second. The barometer uses the system delivery rate. Graphs use sample timestamps.
 
-Pause freezes the graph. Resume excludes movement during the pause from the height change. Reset and switching tabs both start a new trace and establish a new height reference. The app stops sampling when inactive. Readings stay in memory.
+Pause freezes the graph. Resume excludes movement during the pause from the height change. Reset and switching tabs both start a new trace and establish a new height reference. Motion and pressure sampling stop when inactive. Motion and pressure readings stay in memory.
 
 Air may request Motion & Fitness permission. If access is unavailable, check Settings → Privacy & Security → Motion & Fitness. If a sensor fails, demo mode is optional and explicitly labeled. Switch tabs or tap TR-01 to return to live measurements on iPhone.
+
+## Navigation on iPhone
+
+Swipe to **NAV** and tap **Locate**. Allow precise location while using Tricorder. The header shows horizontal accuracy and heading. A gray dot or STALE status means the position is questionable. The app needs a fix within 15 seconds and horizontal accuracy of 50 m or better to start a track or save a mark.
+
+* **Track** saves a local breadcrumb trail. The coral line shows recorded movement. Recording continues across instruments and with the phone locked. Tap the red NAV indicator to return from another instrument. **Stop** ends background tracking. **Resume** adds a separate segment to the saved hike. Force-quitting ends recording.
+* **Mark** saves a numbered point at the current position. Tap the sliders on the left rail to select a mark or the start as the return target. The orange marker and dashed line show a direct bearing. Terrain, water and other obstacles may make this direction unsafe to walk. Follow the recorded path when retracing your steps. Inside the accuracy radius, the bearing is hidden.
+* **TN / MN** switches between true and magnetic headings and bearings. The map rotates with the top edge of the display. N UP indicates true heading is unavailable. Setup shows both headings, course over ground, coordinates and fix time.
+* **2D / 3D** switches between a contour map and the same elevation grid rendered as a point cloud. The outer ring shows the selected radius, the inner ring half of it. Pinch or use + and − to change radius from 100 m to 20 km. The compass sits below the 3D view. Adjust its viewing angle in Setup.
+* **GND / SKY** adds the phone horizon, ground speed in knots, altitude in feet and estimated vertical speed. In portrait, the flight display is above the map. In landscape, it is on the left. Hold the phone at your preferred angle and tap **ZERO** on the horizon to center pitch and bank. **RELATIVE ATTITUDE** indicates a custom reference. Tap **RESET** to restore the gravity reference. The setting lasts until reset or app restart and has no effect on compass heading or LEVEL. These are experimental displays. Do not use them for flight navigation.
+
+Tricorder keeps one hike with marks across launches in local Application Support, excluded from backups. To start fresh, stop recording, open Setup and confirm **Clear trail and marks**. This permanently removes that hike.
+
+### Map alignment and terrain
+
+Core Location fixes, saved tracks, bearings and terrain queries use WGS-84. Auto checks the country with Apple when needed and applies an approximate GCJ-02 offset to the MapKit center in mainland China. Terrain and tracks are drawn in a local east/north frame around that center. If roads appear shifted, check the WGS-84 and GCJ-02 overrides against a known landmark. Changing the display datum leaves the recorded coordinates untouched.
+
+The iPhone map uses Apple MapKit for roads and places. Turn it off in Setup to isolate contours. Map and terrain requests can reveal the area being viewed to their providers. The app does not upload a trail file. For location-only operation, disable MapKit and set terrain to Off before using Locate.
+
+* **Mapzen** is the default option without a token. It uses [Mapzen Terrain Tiles on AWS](https://registry.opendata.aws/terrain-tiles/) with [source credits](https://github.com/tilezen/joerd/blob/master/docs/attribution.md).
+* **Cesium ion** uses Cesium World Terrain, asset 1. Choose it in Setup and enter a [read-only access token](https://ion.cesium.com/tokens) with assets:read permission limited to this asset. The app stores the token in the device Keychain. Never commit a token to the project. Remove it in Setup to return to Mapzen.
+* Online layers need connectivity. A downloaded grid stays in memory while in range. There is no offline map pack. The terrain display interpolates existing elevation data, so a smaller range may not reveal finer detail. Elevation references vary by provider. Contours may differ from the phone’s altitude. Carry an independent map for hiking.
+
+## Sound
+
+Open **SOUND** and select **Acoustics** or **Voice**. Tricorder asks for microphone access when you first tap Listen or Record.
+
+* **Acoustics** — Tap **Listen** and sustain a single note. The display estimates pitch from 50 to 1,500 Hz, the nearest note and cents from it (A4 = 440 Hz). Compare it to the strongest frequency in the 64-band spectrum. A harmonic may be stronger than the fundamental. **Hold** stops the microphone and freezes the last reading. **Reset Peak** clears the peak hold. No audio file is saved.
+* The waveform uses automatic vertical gain. RMS and peak levels are in dBFS, relative to digital full scale. Microphone gain and the input device affect these values. Measuring room sound pressure in dB SPL would require calibration.
+* **Voice** — Select the spoken language using the globe, tap **Record**, then **Stop**. The app saves an AAC recording and begins on-device transcription. Play or scrub the recording while waiting. Tap any timestamped line to play from that point. The current line is highlighted during playback.
+* Choose a previous recording from the folder menu. To retry with another language, select it and tap **Transcribe**. The trash button removes the selected recording and its transcript after confirmation.
+
+Recordings and transcripts are stored in the app’s local Application Support folder and excluded from backups. Tricorder does not send audio to a server. On supported systems the first transcription in a language may download an Apple speech model. If recognition is unavailable or permission is denied, the audio remains playable. Build with Xcode 26 or later for SpeechAnalyzer support. Earlier systems use the on-device speech recognizer where available.
+
+Recording is foreground-only. Switching modes or instruments, opening help or backgrounding the app stops capture. Reopen an interrupted recording and tap **Transcribe** to process it.
 
 ## LiDAR depth scanner
 
@@ -71,15 +108,29 @@ xcrun swiftc -parse-as-library Tricorder/AirportAltimeter.swift Tests/AirportChe
 /tmp/airport-checks
 xcrun swiftc -parse-as-library Tricorder/DepthMap.swift Tricorder/PointCloud.swift Tricorder/DepthScanner.swift Tests/DepthChecks.swift -o /tmp/depth-checks
 /tmp/depth-checks
+xcrun swiftc -parse-as-library Tricorder/{Acoustics,VoiceLog}.swift Tests/SoundChecks.swift -o /tmp/sound-checks
+/tmp/sound-checks
+xcrun swiftc -parse-as-library Tricorder/{NavGeometry,NavTerrain}.swift Tests/NavChecks.swift -o /tmp/nav-checks
+/tmp/nav-checks
 checks=$(mktemp -d)
 cp Tricorder/Fonts/Antonio.ttf "$checks/"
 xcrun swiftc -parse-as-library Tricorder/{Instrument,DepthMap,PointCloud,PointCloudView,DepthView,DepthPhoto,DepthScanner,InstrumentGraphics}.swift Tests/DepthPhotoChecks.swift -o "$checks/check-photos"
 "$checks/check-photos"
 ```
 
+Pass `--online` to `/tmp/nav-checks` to also test a public terrain download at Mount Emei.
+
+If the test host lacks a system AAC encoder, pass a one-second AAC .m4a file as the first argument to the sound checks.
+
 ## Previews
 
-These layouts use generated readings.
+The navigation previews use a synthetic trail and device readings on Mount Emei terrain from [Mapzen Terrain Tiles](https://github.com/tilezen/joerd/blob/master/docs/attribution.md). The Mac preview omits the iPhone road layer.
+
+<img src="Previews/NavGround.png" alt="Heading-up contours with trail" width="320"> <img src="Previews/NavTerrain.png" alt="3D terrain and heading tape" width="320">
+
+![Sky view in landscape](Previews/NavSky.png)
+
+The following layouts use generated readings.
 
 ![Portrait](Previews/Portrait.png)
 
