@@ -107,6 +107,76 @@ struct GeoPoint: Codable, Equatable, Sendable {
     }
 }
 
+// Top of the display is the phone's forward axis. All ground geometry rotates
+// by true heading. Magnetic reference changes the compass labels, not the map.
+struct NavProjection {
+    let center: CGPoint
+    let radius: Double
+    let range: Double
+    let cosine: Double, sine: Double
+    init(size: CGSize, range: Double, heading: Double, cloud: Bool) {
+        center = CGPoint(x: size.width / 2, y: size.height / 2)
+        radius = max(10, cloud ? min(size.width * 0.50, size.height * 0.84) : min(size.width, size.height) * 0.5 - 23)
+        self.range = range
+        cosine = cos(heading * GeoPoint.rad)
+        sine = sin(heading * GeoPoint.rad)
+    }
+    func point(_ xy: SIMD2<Double>, height: Double = 0, pitch: Double = .pi/2) -> CGPoint {
+        let x = cosine * xy.x - sine * xy.y
+        let z = sine * xy.x + cosine * xy.y
+        return CGPoint(x: center.x + radius * x / range,
+                       y: center.y - radius * (z * sin(pitch) + height * cos(pitch)) / range)
+    }
+
+    // The ground follows the finger. Invert the heading rotation and
+    // foreshortening of the ground plane to obtain a world-space center.
+    func draggedCenter(from origin: GeoPoint, translation: CGSize, pitch: Double) -> GeoPoint {
+        let right = -translation.width * range / radius
+        let forward = translation.height * range / (radius * max(0.1, sin(pitch)))
+        let point = origin.offset(east: cosine * right + sine * forward,
+                                  north: -sine * right + cosine * forward)
+        return abs(point.lat) < 84 ? point : origin
+    }
+}
+
+// A level compass at the view center uses the same foreshortening as the
+// terrain at zero height. Rotate the bearings before projecting the circle.
+struct CompassProjection {
+    let center: CGPoint
+    let radius: Double
+    let heading: Double
+    let scaleY: Double
+
+    init(center: CGPoint, radius: Double, heading: Double, pitch: Double = .pi/2) {
+        self.center = center
+        self.radius = radius
+        self.heading = heading
+        scaleY = sin(pitch)
+    }
+
+    var rim: CGRect {
+        CGRect(x: center.x - radius, y: center.y - radius * scaleY,
+               width: 2 * radius, height: 2 * radius * scaleY)
+    }
+
+    func point(_ bearing: Double, inset: Double = 0) -> CGPoint {
+        let a = (bearing - heading) * GeoPoint.rad
+        let x = sin(a), y = -cos(a) * scaleY
+        // Keep tick lengths in screen points and the target on its bearing.
+        let r = radius - inset / hypot(x, y)
+        return CGPoint(x: center.x + x * r, y: center.y + y * r)
+    }
+
+    func label(_ bearing: Double) -> CGPoint {
+        // Offset along the ellipse normal so upright labels clear the rim.
+        let a = (bearing - heading) * GeoPoint.rad
+        let x = sin(a) * scaleY, y = -cos(a)
+        let offset = 12 / hypot(x, y)
+        let edge = point(bearing)
+        return CGPoint(x: edge.x + x * offset, y: edge.y + y * offset)
+    }
+}
+
 struct NavFix: Codable, Equatable {
     let point: GeoPoint
     let date: Date

@@ -48,8 +48,18 @@ Stop recording. Open **Hikes** and tap **Retrace** for the part you want to foll
 ### Compass and SKY
 
 * **TN / MN** switches between true and magnetic headings and bearings. The map rotates with the top edge of the display. N UP indicates true heading is unavailable. Setup shows both headings, course over ground, coordinates and fix time.
-* **2D / 3D** switches between a contour map and the same elevation grid rendered as a point cloud. The outer ring shows the selected radius, the inner ring half of it. Pinch or use + and − to change radius from 100 m to 20 km. The compass sits below the 3D view. Adjust its viewing angle in Setup.
+* **2D / 3D** switches between a contour map and an interactive 3D window. In 2D the outer ring shows the selected radius, the inner ring half of it. Pinch or use + and − to change radius from 100 m to 20 km. The compass overlays the 3D view. Adjust the viewing angle in Setup.
 * **GND / SKY** adds the phone horizon, ground speed in knots, altitude in feet and estimated vertical speed. In portrait, the flight display is above the map. In landscape, it is on the left. When opening SKY, hold the phone at your normal viewing angle for half a second. **Auto Zero** sets pitch and bank once and keeps that reference while you move. Tap **Zero** for a manual reference and **Reset** to return to the selected mode. A manual reference lasts until reset or app restart. Disable auto-zero in Setup for the original flat reference. These controls leave LEVEL and compass heading unchanged. Do not use these experimental displays for flight navigation.
+
+### Explore ahead in 3D
+
+Tap **2D** on the left rail to open the 3D window. Drag the ground down to see farther ahead, or sideways to look around. The crosshair marks the view center. **View** shows its distance and true bearing from the phone. Tap **Center** to follow the phone again. Panning leaves tracking, saved marks and the navigation target unchanged.
+
+* **City** opens by default when MapKit is enabled. Zoom in for street names, places and buildings where available. Switch to **Terrain** to inspect the same location using elevation samples.
+* The **3D compass ring** tilts with the ground, appearing flatter at low viewing angles. Ticks mark 5° of bearing and labels stay upright. The mint triangle marks the forward direction. The orange dot shows the target bearing from your location, even when you pan. Without a true heading, the view stays north-up.
+* **Terrain** draws individual points coloured by elevation, from indigo at the low end through green to orange at the high end. **Ground** is the estimated elevation at the center in metres. Taller windows show the local colour scale when the elevation span is at least 4 m. NAV loads extra ground around the window for turns and short pans. Low viewing angles cover more ground and may download more tiles. Longer pans load terrain after you release the drag.
+* Tap **Relief** in the lower left to exaggerate small height differences. **Auto** adapts to the elevation range. Choose **1×** for true scale or **2×, 5×, 10× or 20×** to amplify slopes. Exaggeration also magnifies errors. The numerical elevations and recorded hike statistics stay unchanged.
+* **Setup → Terrain → 3D smoothing** softens spikes in the point cloud for any terrain source. Choose **Off** (default), **Light** or **Strong**. The setting is saved and changes only the displayed shape. Strong can hide small ridges. Point colours, the Ground reading, 2D contours and saved hikes retain the original values.
 
 ### Map alignment and terrain
 
@@ -58,8 +68,9 @@ Core Location fixes, saved tracks, bearings and terrain queries use WGS-84. Auto
 The iPhone map uses Apple MapKit for roads and places. Turn it off in Setup to isolate contours. Map and terrain requests can reveal the area being viewed to their providers. The app does not upload a trail file. Use **Offline trail only** to disable online layers before using Locate.
 
 * **Mapzen** is the default option without a token. It uses [Mapzen Terrain Tiles on AWS](https://registry.opendata.aws/terrain-tiles/) with [source credits](https://github.com/tilezen/joerd/blob/master/docs/attribution.md).
+* **Copernicus DEM** uses the public [GLO-90 surface model](https://registry.opendata.aws/copernicus-dem/) without a token. Choose it under **Setup → Terrain source**. In 3D, switch from **City** to **Terrain**. The [tiles](https://copernicus-dem-90m.s3.amazonaws.com/readme.html) cover one degree each and can be several MB. Samples are roughly 90 m apart and may include trees and buildings. Produced using Copernicus WorldDEM™-90 © DLR e.V. 2010–2014 and © Airbus Defence and Space GmbH 2014–2018 provided under COPERNICUS by the European Union and ESA, all rights reserved.
 * **Cesium ion** uses Cesium World Terrain, asset 1. Choose it in Setup and enter a [read-only access token](https://ion.cesium.com/tokens) with assets:read permission limited to this asset. The app stores the token in the device Keychain. Never commit a token to the project. Remove it in Setup to return to Mapzen.
-* Online layers need connectivity. A downloaded grid stays in memory while in range. There is no offline map pack. The terrain display interpolates existing elevation data, so a smaller range may not reveal finer detail. Elevation references vary by provider. Contours may differ from the phone’s altitude. Carry an independent map for hiking.
+* NAV reuses up to ten recent terrain grids in memory. It also caches public Mapzen and Copernicus tiles on the device (64 MB for Mapzen and 192 MB for Copernicus, seven days of reuse). Tile coordinates can reveal areas viewed. Authenticated Cesium data stays in memory. **Setup → Reload terrain** requests fresh data in 2D or Terrain. New areas need connectivity, and the system can evict cached files. There is no offline map pack. The terrain display interpolates existing elevation data, so a smaller range may not reveal finer detail. Elevation references vary by provider. Contours may differ from the phone’s altitude. Carry an independent map for hiking.
 
 ## Sound
 
@@ -139,7 +150,7 @@ xcrun swiftc -parse-as-library Tricorder/{Acoustics,VoiceLog}.swift Tests/SoundC
 /tmp/sound-checks
 xcrun swiftc -parse-as-library Tricorder/{Acoustics,VoiceLog,SpectrumFrame,VoiceExport}.swift Tests/VoiceExportChecks.swift -o /tmp/voice-export-checks
 /tmp/voice-export-checks
-xcrun swiftc -parse-as-library Tricorder/{NavGeometry,NavHikes,NavRetrace,NavTerrain}.swift Tests/NavChecks.swift -o /tmp/nav-checks
+xcrun swiftc -parse-as-library Tricorder/{NavGeometry,NavHikes,NavRetrace,NavTerrain,NavCopernicus}.swift Tests/NavChecks.swift -o /tmp/nav-checks
 /tmp/nav-checks
 checks=$(mktemp -d)
 cp Tricorder/Fonts/Antonio.ttf "$checks/"
@@ -147,7 +158,7 @@ xcrun swiftc -parse-as-library Tricorder/{Instrument,DepthMap,PointCloud,PointCl
 "$checks/check-photos"
 ```
 
-Pass `--online` to `/tmp/nav-checks` to also test a public terrain download at Mount Emei.
+Pass `--online` to `/tmp/nav-checks` to also test public Mapzen terrain at Mount Emei and Copernicus DEM at Chengdu Shuangliu, including the tile boundary at 104° E.
 
 If the test host lacks a system AAC encoder, pass a one-second AAC .m4a file as the first argument to the sound checks.
 
@@ -155,7 +166,7 @@ If the test host lacks a system AAC encoder, pass a one-second AAC .m4a file as 
 
 The navigation previews use a synthetic trail and device readings on Mount Emei terrain from [Mapzen Terrain Tiles](https://github.com/tilezen/joerd/blob/master/docs/attribution.md). The Mac preview omits the iPhone road layer.
 
-<img src="Previews/NavGround.png" alt="Heading-up contours with trail" width="320"> <img src="Previews/NavTerrain.png" alt="3D terrain and heading tape" width="320">
+<img src="Previews/NavGround.png" alt="Heading-up contours with trail" width="320"> <img src="Previews/NavTerrain.png" alt="Elevation-coloured terrain points with a compass ring" width="320">
 
 ![Sky view in landscape](Previews/NavSky.png)
 

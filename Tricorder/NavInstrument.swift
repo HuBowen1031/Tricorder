@@ -54,7 +54,14 @@ final class NavInstrument: NSObject, ObservableObject, @preconcurrency CLLocatio
     let attitude = SkyAttitude()
     @Published var sky = false { didSet { attitude.run(sky && visible) } }
     @Published var northUp = false
-    @Published var threeD = false
+    @Published var threeD = false {
+        didSet {
+            if !threeD { inspectionCenter = nil }
+            if threeD != oldValue { refreshViewport() }
+        }
+    }
+    @Published var city = true { didSet { refreshViewport() } }
+    @Published private(set) var inspectionCenter: GeoPoint?
     @Published var magnetic = false
     @Published var settings = false
     @Published var showingHikes = false
@@ -64,13 +71,14 @@ final class NavInstrument: NSObject, ObservableObject, @preconcurrency CLLocatio
     @Published private(set) var parts: [TrailLeg] = []
     @Published var offline = UserDefaults.standard.bool(forKey: "nav.offline") {
         didSet {
+            if offline { inspectionCenter = nil }
             UserDefaults.standard.set(offline, forKey: "nav.offline")
             refreshLayers()
         }
     }
     @Published var keyInput = ""
     @Published var hasKey = false
-    @Published var showMap = true { didSet { locateRegion() } }
+    @Published var showMap = true { didSet { locateRegion(); refreshViewport() } }
     @Published var datum: NavDatum = .auto { didSet {
         UserDefaults.standard.set(datum.rawValue, forKey: "nav.datum")
         locateRegion()
@@ -81,7 +89,16 @@ final class NavInstrument: NSObject, ObservableObject, @preconcurrency CLLocatio
     } }
     @Published var zoom = 3 { didSet { if zoom != oldValue { reload() } } }
     @Published var target = 0
-    @Published var tilt = 38.0
+    @Published var tilt = 38.0 {
+        didSet { if in3D && tilt != oldValue { loadTerrain() } }
+    }
+    @Published var relief = TerrainRelief.automatic
+    @Published var smoothing = TerrainSmoothing(rawValue: UserDefaults.standard.string(forKey: "nav.smoothing") ?? "") ?? .off {
+        didSet {
+            UserDefaults.standard.set(smoothing.rawValue, forKey: "nav.smoothing")
+            displayHeights = terrain.map { smoothing.displayHeights(for: $0) }
+        }
+    }
     @Published var error: String?
     @Published private(set) var enabled = false
     @Published private(set) var tracking = false
@@ -91,7 +108,11 @@ final class NavInstrument: NSObject, ObservableObject, @preconcurrency CLLocatio
     @Published private(set) var magHeading: Double?
     @Published private(set) var headingAccuracy: Double?
     @Published private(set) var mainland = false
-    @Published private(set) var terrain: GroundGrid?
+    // Compute once per tile or setting change, never during a drag or heading update.
+    private(set) var displayHeights: [Double]?
+    @Published private(set) var terrain: GroundGrid? {
+        didSet { displayHeights = terrain.map { smoothing.displayHeights(for: $0) } }
+    }
     @Published private(set) var terrainStatus = ""
     @Published private(set) var trail = Trail()
     @Published private(set) var climb: Double?
@@ -104,8 +125,10 @@ final class NavInstrument: NSObject, ObservableObject, @preconcurrency CLLocatio
     private var regionFix: GeoPoint?
 
     private var terrainTask: Task<Void, Never>?
+    private var recentTerrain = TerrainGridCache()
     private var expiry: Task<Void, Never>?
-    private var requested: GeoPoint?
+    private var requested: (center: GeoPoint, coverage: TerrainCoverage)?
+    private var terrainWindow: CGSize = .zero
     private var nextGeocode = Date.distantPast
 
     var localOnly: Bool { offline || retrace != nil }
@@ -116,6 +139,21 @@ final class NavInstrument: NSObject, ObservableObject, @preconcurrency CLLocatio
     var heading: Double? { magnetic ? magHeading : trueHeading }
     var fixedNorth: Bool { localOnly && northUp }
     var rotation: Double { fixedNorth ? 0 : trueHeading ?? 0 }
+    var in3D: Bool { threeD && !localOnly }
+    var cityView: Bool { in3D && showMap && city }
+
+    // A detached camera never changes the fix used for tracking or guidance.
+    func inspect(_ point: GeoPoint) {
+        guard in3D, enabled, fix != nil, abs(point.lat) < 84 else { return }
+        inspectionCenter = point
+        loadTerrain()
+    }
+
+    func recenter() {
+        inspectionCenter = nil
+        if current { loadTerrain() } else { request() }
+    }
+
     var rose: Double {
         if fixedNorth { return magnetic ? -(declination ?? 0) : 0 }
         return trueHeading == nil ? 0 : heading ?? rotation
@@ -125,6 +163,7 @@ final class NavInstrument: NSObject, ObservableObject, @preconcurrency CLLocatio
         return GeoPoint.turn(t - m + 180) - 180
     }
     var mapCenter: GeoPoint? {
+        if in3D, enabled, let inspectionCenter { return inspectionCenter }
         if enabled, let fix { return fix.point }
         return trail.samples.last?.point ?? trail.marks.last?.point
     }
@@ -254,6 +293,7 @@ final class NavInstrument: NSObject, ObservableObject, @preconcurrency CLLocatio
             manager.requestWhenInUseAuthorization()
         case .restricted, .denied:
             status = "LOCATION OFF"
+            inspectionCenter = nil
             enabled = false
             fix = nil
             trueHeading = nil
@@ -486,33 +526,70 @@ final class NavInstrument: NSObject, ObservableObject, @preconcurrency CLLocatio
             try IonKey.save(remove ? "" : keyInput)
             keyInput = ""
             hasKey = IonKey.read() != nil
+            recentTerrain = TerrainGridCache()
             source = hasKey ? .ion : .publicDEM
         } catch { self.error = error.localizedDescription }
     }
 
-    func reload() {
+    func reload(refresh: Bool = false) {
         terrainTask?.cancel()
         terrain = nil
+        if refresh { recentTerrain = TerrainGridCache() }
         requested = nil
         terrainStatus = ""
-        loadTerrain()
+        loadTerrain(refresh: refresh)
     }
 
-    private func loadTerrain() {
-        guard !localOnly, source != .off, visible, current, let center = fix?.point else { return }
-        if let grid = terrain, grid.origin.vector(to: center).meters < range * 0.26 { return }
-        if let requested, requested.vector(to: center).meters < range * 0.32 { return }
-        if let grid = terrain, grid.origin.vector(to: center).meters >= range * 0.4 { terrain = nil }
+    func setTerrainWindow(_ size: CGSize) {
+        guard size.width > 0, size.height > 0, size != terrainWindow else { return }
+        terrainWindow = size
+        if in3D { loadTerrain() }
+    }
+
+    private func refreshViewport() {
+        if cityView {
+            terrainTask?.cancel()
+            requested = nil
+            terrainStatus = ""
+        } else { loadTerrain() }
+    }
+
+    private func loadTerrain(refresh: Bool = false) {
+        guard !localOnly, !cityView, source != .off, visible, current, let center = mapCenter else { return }
+        guard !in3D || terrainWindow != .zero else { return }
+        let coverage: TerrainCoverage = in3D ? .cloud(size: terrainWindow, pitch: tilt * GeoPoint.rad) : .map
+        if let grid = terrain, grid.coverage.includes(coverage),
+           grid.origin.vector(to: center).meters < range * coverage.recenterAt {
+            if requested != nil {
+                terrainTask?.cancel()
+                requested = nil
+                terrainStatus = ""
+            }
+            return
+        }
+        if let cached = recentTerrain.find(center: center, range: range, source: source, coverage: coverage) {
+            terrainTask?.cancel()
+            requested = nil
+            terrain = cached
+            terrainStatus = ""
+            return
+        }
+        if let requested, requested.coverage.includes(coverage),
+           requested.center.vector(to: center).meters < range * coverage.recenterAt { return }
         terrainTask?.cancel()
-        requested = center
+        requested = (center, coverage)
         terrainStatus = "LOADING"
         terrainTask = Task { [weak self, range, source] in
             do {
-                try await Task.sleep(for: .milliseconds(340))
-                let grid = try await TerrainService.load(center: center, range: range, source: source)
-                guard !Task.isCancelled else { return }
-                self?.terrain = grid
-                self?.terrainStatus = ""
+                // Drags commit on release. Only debounce quick successive zoom steps.
+                try await Task.sleep(for: .milliseconds(80))
+                let grid = try await TerrainService.load(center: center, range: range, source: source,
+                                                         refresh: refresh, coverage: coverage)
+                guard !Task.isCancelled, let self else { return }
+                self.recentTerrain.insert(grid)
+                self.terrain = grid
+                self.requested = nil
+                self.terrainStatus = ""
             } catch {
                 guard !Task.isCancelled else { return }
                 self?.terrainStatus = (error as? TerrainError)?.localizedDescription ?? "Terrain offline. Retry in NAV settings."

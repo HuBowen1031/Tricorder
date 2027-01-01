@@ -54,10 +54,7 @@ struct NavView: View {
                                     .frame(width: wide ? (geo.size.width - rail - 18) * 0.44 : nil,
                                            height: wide ? nil : min(210, height * 0.32))
                             }
-                            VStack(spacing: 0) {
-                                GroundDisplay(nav: nav)
-                                if nav.threeD && !nav.localOnly { HeadingTape(heading: nav.heading, bearing: nav.bearing) }
-                            }
+                            GroundDisplay(nav: nav)
                         }
                         .frame(maxHeight:.infinity)
                         .clipped()
@@ -93,7 +90,7 @@ struct NavView: View {
             Spacer(minLength: 2)
             Text(nav.current ? String(format:"±%.0f m",nav.fix?.accuracy ?? 0) : nav.status)
                 .foregroundStyle(nav.current ? Color.mint : Color.melon).font(.console(14))
-            Text(NavPrint.angle(nav.heading) + (nav.magnetic ? " M" : " T"))
+            Text(nav.in3D && nav.trueHeading == nil ? "N UP" : NavPrint.angle(nav.heading) + (nav.magnetic ? " M" : " T"))
                 .font(.console(compact ? 20 : 24)).foregroundStyle(Color.ice)
         }.lineLimit(1).minimumScaleFactor(0.6)
     }
@@ -141,11 +138,18 @@ struct NavView: View {
                         Text(nav.status == "LOCATION OFF" ? "ENABLE LOCATION IN SETTINGS" : "LOCAL TRAIL  •  SETUP")
                     } else if nav.localOnly {
                         Text("OFFLINE  •  TRAIL ONLY")
+                    } else if let focus = nav.inspectionCenter, let fix = nav.fix {
+                        let offset = fix.point.vector(to: focus)
+                        Text("VIEW  " + NavPrint.length(offset.meters) + "  " + NavPrint.angle(offset.bearing) + " T")
+                            .foregroundStyle(Color.apricot)
+                    } else if nav.cityView {
+                        Text("CITY  •  DRAG TO EXPLORE")
                     } else if !nav.terrainStatus.isEmpty {
                         Text(nav.terrainStatus)
                     } else if let terrain = nav.terrain {
-                        Text(terrain.source == .ion ? "CESIUM ION" : "MAPZEN")
-                        if !nav.threeD { Text("•  Δ \(Int(terrain.interval)) m") }
+                        Text(terrain.source.rawValue.uppercased())
+                        if nav.in3D { Text(nav.smoothing == .off ? "•  DRAG TO EXPLORE" : "•  SMOOTHED") }
+                        else { Text("•  Δ \(Int(terrain.interval)) m") }
                     } else { Text("TERRAIN OFF") }
                     Spacer(minLength: 1)
                     if nav.tracking { Text("● REC").foregroundStyle(Color.melon) }
@@ -364,7 +368,7 @@ private struct NavSetup: View {
                         Text("The dashed line points straight to the target. Use Hikes → Retrace to follow a recorded path.")
                     }
                     if !nav.localOnly {
-                        section("BASEMAP   /   2D")
+                        section("BASEMAP   /   2D + CITY")
                         Toggle("MapKit roads and places",isOn:$nav.showMap)
                         if nav.showMap {
                             Picker("Map coordinates",selection:$nav.datum) {
@@ -372,22 +376,39 @@ private struct NavSetup: View {
                             }.pickerStyle(.segmented)
                             Text("Display uses " + (nav.chinaMap ? "GCJ-02" : "WGS-84") + ". Auto checks the country with Apple. If roads appear offset in mainland China, switch the display datum here. Tracks and terrain always use WGS-84.")
                         }
+                        Text("3D viewing angle  •  \(Int(nav.tilt))°")
+                        Slider(value:$nav.tilt, in:20...80)
                         section("TERRAIN")
-                        Picker("Terrain source",selection:$nav.source) {
-                            ForEach(TerrainSource.allCases,id:\.self) { Text($0.rawValue).tag($0) }
-                        }.pickerStyle(.segmented)
-                        Text("The selected provider receives requests for tiles covering the area around you. Tricorder keeps your track and marks on this device.")
+                        HStack {
+                            Text("Terrain source")
+                            Spacer()
+                            Picker("Terrain source", selection: $nav.source) {
+                                ForEach(TerrainSource.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                            }.labelsHidden().pickerStyle(.menu).tint(Color.apricot)
+                        }
+                        Text("The selected provider receives requests for tiles covering the area you view. Tricorder keeps your track and marks on this device.")
                         if nav.source != .off {
                             if let terrain = nav.terrain {
                                 Text(terrain.credits).font(.caption).foregroundStyle(Color.lilac)
                             }
-                            if nav.source == .publicDEM {
+                            if nav.source == .copernicus {
+                                Text("GLO-90 samples the surface about every 90 m. Buildings and trees can affect the heights. Public tiles are several MB each and are cached on this device.")
+                                Link("Copernicus DEM • data and licence", destination: URL(string:"https://registry.opendata.aws/copernicus-dem/")!)
+                            } else if nav.source == .publicDEM {
                                 Link("Mapzen Terrain Tiles • sources and credits",destination:URL(string:"https://github.com/tilezen/joerd/blob/master/docs/attribution.md")!)
                             }
                             if !nav.terrainStatus.isEmpty { Text(nav.terrainStatus).foregroundStyle(Color.melon) }
-                            Button("Reload terrain") { nav.reload() }
-                            Text("3D viewing angle  •  \(Int(nav.tilt))°")
-                            Slider(value:$nav.tilt, in:20...80)
+                            Button("Reload terrain") { nav.reload(refresh: true) }.disabled(nav.cityView)
+                            Text("3D smoothing")
+                            Picker("3D smoothing", selection: $nav.smoothing) {
+                                ForEach(TerrainSmoothing.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                            }.pickerStyle(.segmented)
+                            Text("Softens spikes in the point cloud. Strong can hide small ridges. Colours, Ground and 2D contours use the original elevations.")
+                            Text("3D relief")
+                            Picker("3D relief", selection: $nav.relief) {
+                                ForEach(TerrainRelief.allCases, id: \.self) { Text($0.title).tag($0) }
+                            }.pickerStyle(.segmented)
+                            Text("Relief exaggerates terrain heights on screen. Auto adjusts to the visible area. Choose 1× for true scale. Ground elevation is always shown in real metres.")
                         }
                         if nav.source == .ion || nav.hasKey {
                             Text("Cesium World Terrain uses asset 1. Use a read-only ion token limited to that asset. It stays in Keychain on this device.")

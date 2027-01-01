@@ -4,7 +4,7 @@ import ImageIO
 import Security
 
 enum TerrainSource: String, CaseIterable {
-    case ion = "Cesium ion", publicDEM = "Mapzen", off = "Off"
+    case publicDEM = "Mapzen", copernicus = "Copernicus DEM", ion = "Cesium ion", off = "Off"
 }
 
 enum TerrainError: LocalizedError {
@@ -50,6 +50,86 @@ enum IonKey {
     }
 }
 
+enum TerrainSmoothing: String, CaseIterable {
+    case off = "Off", light = "Light", strong = "Strong"
+
+    // A separable binomial filter on the display grid. Repeating the pass
+    // increases its width. Replicate edge samples to avoid artificial cliffs.
+    func displayHeights(for grid: GroundGrid) -> [Double] {
+        guard self != .off else { return grid.heights }
+        let n = grid.side
+        var values = grid.heights
+        var scratch = values
+        for _ in 0..<(self == .light ? 1 : 4) {
+            for y in 0..<n {
+                for x in 0..<n {
+                    let i = y*n + x
+                    let left = x == 0 ? i : i-1
+                    let right = x == n-1 ? i : i+1
+                    scratch[i] = (values[left] + 2 * values[i] + values[right]) * 0.25
+                }
+            }
+            for y in 0..<n {
+                for x in 0..<n {
+                    let i = y*n + x
+                    let prior = y == 0 ? i : i-n
+                    let next = y == n-1 ? i : i+n
+                    values[i] = (scratch[prior] + 2 * scratch[i] + scratch[next]) * 0.25
+                }
+            }
+        }
+        return values
+    }
+}
+
+enum TerrainRelief: Int, CaseIterable {
+    case automatic = 0, actual = 1, double = 2, five = 5, ten = 10, twenty = 20
+
+    var title: String { self == .automatic ? "Auto" : "\(rawValue)×" }
+
+    func factor(for grid: GroundGrid) -> Double {
+        if self != .automatic { return Double(rawValue) }
+        // Aim for a readable vertical span. Keep steep mountains at true scale
+        // and avoid turning sub-metre fluctuations into pronounced hills.
+        let span = grid.high - grid.low
+        guard span >= 1 else { return 1 }
+        return min(20, max(1, (grid.range * 0.35 / span).rounded()))
+    }
+}
+
+// Half the sampled square in units of the selected range. The 2D disc keeps
+// its original resolution and contour paths. Only 3D needs the wider grid.
+struct TerrainCoverage: Equatable, Sendable {
+    static let map = TerrainCoverage(halfSpan: 1.4)
+    let halfSpan: Double
+    var isMap: Bool { self == .map }
+    var recenterAt: Double { isMap ? 0.26 : 0.55 }
+    var side: Int {
+        // Keep the original point density up to a bounded working set.
+        isMap ? 97 : 2 * min(192, Int(ceil(halfSpan * 48 / 1.4))) + 1
+    }
+
+    static func cloud(size: CGSize, pitch: Double) -> Self {
+        let p = NavProjection(size: size, range: 1, heading: 0, cloud: true)
+        // Invert the ground projection at a corner. Its distance covers all
+        // headings, so turning the phone never triggers another download.
+        let right = p.center.x / p.radius
+        let forward = p.center.y / (p.radius * sin(pitch))
+        let margin = 0.35 / tan(pitch) + 0.7 // relief and short pans
+        let extent = hypot(right, forward) + margin
+        // Bound downloads even if layout briefly reports a very thin window.
+        return Self(halfSpan: min(9, ceil(extent * 2) / 2))
+    }
+
+    func includes(_ other: Self) -> Bool {
+        isMap == other.isMap && halfSpan >= other.halfSpan
+    }
+
+    func spacing(range: Double, side: Int) -> Double {
+        range * (2 * halfSpan) / Double(side - 1)
+    }
+}
+
 struct GroundGrid: Sendable {
     typealias XY = SIMD2<Double>
     struct Segment: Sendable {
@@ -60,33 +140,42 @@ struct GroundGrid: Sendable {
     let range: Double
     let side: Int
     let heights: [Double]
+    let low: Double
+    let high: Double
     let source: TerrainSource
     let credits: String
     let interval: Double
     private(set) var labels = [Segment]()
-    private(set) var major = CGPath(rect: .zero, transform: nil)
-    private(set) var minor = CGPath(rect: .zero, transform: nil)
-    var spacing: Double { range * 2.8 / Double(side - 1) }
+    private(set) var major: CGPath = CGMutablePath()
+    private(set) var minor: CGPath = CGMutablePath()
+    let coverage: TerrainCoverage
+    let spacing: Double
     var middle: Double { Double(side - 1) * 0.5 }
 
-    init(origin: GeoPoint, range: Double, side: Int, heights: [Double], source: TerrainSource, credits: String) {
+    init(origin: GeoPoint, range: Double, side: Int, heights: [Double], source: TerrainSource, credits: String,
+         coverage: TerrainCoverage = .map) {
         self.origin = origin
+        self.coverage = coverage
+        self.spacing = coverage.spacing(range: range, side: side)
         self.range = range
         self.side = side
         self.heights = heights
         self.source = source
         self.credits = credits
-        let relief = (heights.max() ?? 0) - (heights.min() ?? 0)
+        low = heights.min() ?? 0
+        high = heights.max() ?? 0
+        let relief = high - low
         let minimum = max(range / 200, relief / 60)
         interval = [5.0, 10, 20, 25, 50, 100, 200, 500].first { $0 >= minimum } ?? 1000
-        contours()
+        if coverage.isMap { contours() }
     }
 
     func position(_ i: Int) -> XY {
         (XY(Double(i % side), Double(i / side)) - middle) * spacing
     }
 
-    func height(_ xy: XY) -> Double? {
+    func height(_ xy: XY, using display: [Double]? = nil) -> Double? {
+        let heights = display ?? self.heights
         let p = xy / spacing + middle
         guard p.x >= 0, p.y >= 0, p.x < Double(side-1), p.y < Double(side-1) else { return nil }
         let x = Int(p.x), y = Int(p.y), i = y * side + x
@@ -229,6 +318,99 @@ struct TerrainTile {
     }
 }
 
+// Retain the sampled heights and precomputed contours for recent views.
+// Larger 3D grids can satisfy smaller windows. Contour maps stay independent.
+struct TerrainGridCache {
+    private var grids: [GroundGrid] = []
+
+    mutating func insert(_ grid: GroundGrid) {
+        grids.removeAll { $0.source == grid.source && $0.range == grid.range &&
+            grid.coverage.includes($0.coverage) &&
+            $0.origin.vector(to: grid.origin).meters < grid.range * grid.coverage.recenterAt }
+        grids.insert(grid, at: 0)
+        if grids.count > 10 { grids.removeLast() }
+    }
+
+    mutating func find(center: GeoPoint, range: Double, source: TerrainSource,
+                       coverage: TerrainCoverage = .map) -> GroundGrid? {
+        guard let i = grids.firstIndex(where: {
+            $0.source == source && $0.range == range && $0.coverage.includes(coverage) &&
+            $0.origin.vector(to: center).meters < range * coverage.recenterAt
+        }) else { return nil }
+        let grid = grids.remove(at: i)
+        grids.insert(grid, at: 0)
+        return grid
+    }
+}
+
+// Separate public tile stores. Never store a request, token or GPS fix.
+actor TerrainFileCache {
+    static let mapzen = TerrainFileCache()
+    static let copernicus = TerrainFileCache(folder: URL.cachesDirectory.appending(path: "Tricorder/GLO90"),
+                                            limit: 192 * 1024 * 1024, suffix: "tif")
+    private let suffix: String
+    struct Tile {
+        let level: Int, x: Int, y: Int
+        var name: String { "\(level)-\(x)-\(y)" }
+    }
+    private let folder: URL
+    private let limit: Int
+    private let lifetime: TimeInterval = 7 * 24 * 3600
+    private let files = FileManager.default
+    private var diskBytes: Int?
+
+    init(folder: URL = URL.cachesDirectory.appending(path: "Tricorder/Mapzen"), limit: Int = 64 * 1024 * 1024, suffix: String = "png") {
+        self.suffix = suffix
+        self.folder = folder
+        self.limit = limit
+    }
+
+    func read(_ tile: Tile, now: Date = Date()) -> Data? {
+        let url = folder.appendingPathComponent(tile.name).appendingPathExtension(suffix)
+        guard let attr = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey]),
+              let date = attr.contentModificationDate, (0..<lifetime).contains(now.timeIntervalSince(date)),
+              let size = attr.fileSize, size > 0, size <= min(limit, 16_000_000) else { return nil }
+        return try? Data(contentsOf: url)
+    }
+
+    func store(_ data: Data, for tile: Tile) {
+        guard !data.isEmpty, data.count <= limit, !Task.isCancelled else { return }
+        do {
+            try files.createDirectory(at: folder, withIntermediateDirectories: true)
+            let destination = folder.appendingPathComponent(tile.name).appendingPathExtension(suffix)
+            let previous = (try? destination.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+            try data.write(to: destination, options: .atomic)
+            // Scan on first write and at capacity, never for every tile in a pan.
+            if let diskBytes, diskBytes + data.count - previous <= limit {
+                self.diskBytes = diskBytes + data.count - previous
+                return
+            }
+            diskBytes = nil
+            let keys: Set<URLResourceKey> = [.contentModificationDateKey, .fileSizeKey]
+            let urls = try files.contentsOfDirectory(at: folder, includingPropertiesForKeys: Array(keys))
+            var entries: [(url: URL, date: Date, size: Int)] = []
+            var total = 0
+            for url in urls where url.pathExtension == suffix {
+                guard let attr = try? url.resourceValues(forKeys: keys),
+                      let date = attr.contentModificationDate, let size = attr.fileSize else { continue }
+                entries.append((url, date, size))
+                total += size
+            }
+            let cutoff = Date().addingTimeInterval(-lifetime)
+            let target = total > limit ? max(data.count, limit - limit / 10) : limit
+            for item in entries.sorted(by: { $0.date < $1.date }) {
+                if total <= target && item.date >= cutoff { break }
+                if item.url.lastPathComponent == destination.lastPathComponent { continue }
+                try files.removeItem(at: item.url)
+                total -= item.size
+            }
+            diskBytes = total
+        } catch {
+            // Cache eviction or low storage must not prevent displaying a tile.
+        }
+    }
+}
+
 enum TerrainService {
     private struct Endpoint: Decodable {
         struct Credit: Decodable { let html: String }
@@ -270,14 +452,21 @@ enum TerrainService {
         }
     }
 
-    static func load(center: GeoPoint, range: Double, source: TerrainSource) async throws -> GroundGrid {
+    static func load(center: GeoPoint, range: Double, source: TerrainSource, refresh: Bool = false,
+                     coverage: TerrainCoverage = .map) async throws -> GroundGrid {
         guard abs(center.lat) < 84, source != .off else { throw TerrainError.coverage }
+        if source == .copernicus {
+            return try await CopernicusDEM.load(center: center, range: range, refresh: refresh, coverage: coverage) { try await get($0) }
+        }
         var credits = "Mapzen Terrain Tiles • AWS Open Data • Data sources include SRTM, USGS and other contributors."
         var template = "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png"
         var key: String?
         let ion = source == .ion
         let width = cos(center.lat * GeoPoint.rad) * 2 * Double.pi * GeoPoint.radius
-        var zoom = ion ? min(14, Int(log2(width / (range*3.2))) - 1) : min(13, Int(log2(width / (range*3.2))))
+        // Limit the number of simultaneous tiles at shallow angles.
+        let tileWidth = range * max(3.2, 2 * coverage.halfSpan / 3)
+        let level = Int(log2(width / tileWidth))
+        var zoom = ion ? min(14, level - 1) : min(13, level)
         if ion {
             guard let token = IonKey.read() else { throw TerrainError.key }
             let endpoint = try await get(URL(string: "https://api.cesium.com/v1/assets/1/endpoint")!, token: token)
@@ -300,18 +489,20 @@ enum TerrainService {
         for level in stride(from: max(1,zoom), through: max(1,zoom-3), by: -1) {
             do {
                 return try await grid(center: center, range: range, level: level, source: source,
-                                      template: template, key: key, credits: credits)
+                                      template: template, key: key, credits: credits, refresh: refresh, coverage: coverage)
             } catch TerrainError.coverage { continue }
         }
         throw TerrainError.coverage
     }
 
     private static func grid(center: GeoPoint, range: Double, level: Int, source: TerrainSource,
-                             template: String, key: String?, credits: String) async throws -> GroundGrid {
-        let n = 97, ion = source == .ion, scale = pow(2.0, Double(level))
+                             template: String, key: String?, credits: String, refresh: Bool,
+                             coverage: TerrainCoverage) async throws -> GroundGrid {
+        let n = coverage.side, ion = source == .ion, scale = pow(2.0, Double(level))
+        let step = coverage.spacing(range: range, side: n)
         var groups = [TileID: [TerrainTile.Sample]]()
         for i in 0..<(n*n) {
-            let step = range * 2.8 / Double(n-1)
+            if i % n == 0 { try Task.checkCancellation() }
             let p = center.offset(east: Double(i%n - n/2)*step, north: Double(i/n - n/2)*step)
             let x = (p.lon + 180) / (ion ? 180 : 360) * scale
             let y = ion ? (p.lat + 90)/180 * scale : (1 - asinh(tan(p.lat * GeoPoint.rad)) / .pi) * 0.5 * scale
@@ -326,15 +517,29 @@ enum TerrainService {
                     .replacingOccurrences(of: "{y}", with: String(tile.y))
                 guard let url = URL(string: path) else { throw TerrainError.malformed }
                 group.addTask {
-                    let data = try await get(url, token: key, mesh: ion)
                     try Task.checkCancellation()
-                    return try ion ? TerrainTile.mesh(data, at: samples) : TerrainTile.terrarium(data, at: samples)
+                    if ion {
+                        let data = try await get(url, token: key, mesh: true)
+                        try Task.checkCancellation()
+                        return try TerrainTile.mesh(data, at: samples)
+                    }
+                    let id = TerrainFileCache.Tile(level: level, x: tile.x, y: tile.y)
+                    if !refresh, let cached = await TerrainFileCache.mapzen.read(id),
+                       let values = try? TerrainTile.terrarium(cached, at: samples) {
+                        return values
+                    }
+                    let data = try await get(url)
+                    try Task.checkCancellation()
+                    let values = try TerrainTile.terrarium(data, at: samples)
+                    await TerrainFileCache.mapzen.store(data, for: id)
+                    return values
                 }
             }
             for try await batch in group { for (i, height) in batch { heights[i] = height } }
         }
         guard heights.allSatisfy({ $0.isFinite && abs($0) <= 15000 }) else { throw TerrainError.malformed }
         try Task.checkCancellation()
-        return GroundGrid(origin: center, range: range, side: n, heights: heights, source: source, credits: credits)
+        return GroundGrid(origin: center, range: range, side: n, heights: heights, source: source, credits: credits,
+                          coverage: coverage)
     }
 }
