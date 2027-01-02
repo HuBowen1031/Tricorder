@@ -2,7 +2,7 @@
 
 **Disclaimer** — Tricorder is an independent project inspired by *Star Trek*. It is not affiliated with, sponsored by, or endorsed by CBS.
 
-Native SwiftUI instruments for iPhone and iPad running iOS 17 or later. Open Tricorder.xcodeproj in Xcode 16 or later, select your signing team and physical iPhone, and press Command-R. The macOS build uses generated motion, pressure and depth data marked DEMO. Sound uses the real microphone on both platforms. No package dependencies are required.
+Native SwiftUI instruments for iPhone and iPad running iOS 17 or later. Open Tricorder.xcodeproj in Xcode 16 or later, select your signing team and physical iPhone, and press Command-R. The macOS build uses generated motion, pressure and depth data marked DEMO. Sound uses the real microphone on both platforms. Xcode resolves [Zstandard 1.5.7](https://github.com/facebook/zstd/tree/v1.5.7) for CITY building data on the first build.
 
 | Tab | Readout | History |
 | --- | --- | --- |
@@ -13,7 +13,7 @@ Native SwiftUI instruments for iPhone and iPad running iOS 17 or later. Open Tri
 | AIR | Local pressure in hPa and relative height in metres | Pressure or height |
 | LIDAR | Target range or two-point span in metres | Depth map or interactive 3D point cloud |
 | SOUND | Pitch, note, waveform, RMS and peak levels | Live spectrum and saved voice recordings with timed transcripts |
-| NAV | Heading, target bearing, speed and altitude | Named hikes, offline retracing, 2D contours and 3D terrain |
+| NAV | Heading, target bearing, speed and altitude | Named hikes, offline retracing, contours, 3D terrain and city point clouds |
 
 Swipe the instrument row horizontally to reach more tools on narrow screens. Tap TR-01 for the current instrument's instructions. The chart covers up to 12 seconds of active scanning for motion and 60 seconds for Air. Motion requests 15 samples per second. The barometer uses the system delivery rate. Graphs use sample timestamps.
 
@@ -55,11 +55,20 @@ Stop recording. Open **Hikes** and tap **Retrace** for the part you want to foll
 
 Tap **2D** on the left rail to open the 3D window. Drag the ground down to see farther ahead, or sideways to look around. The crosshair marks the view center. **View** shows its distance and true bearing from the phone. Tap **Center** to follow the phone again. Panning leaves tracking, saved marks and the navigation target unchanged.
 
-* **City** opens by default when MapKit is enabled. Zoom in for street names, places and buildings where available. Switch to **Terrain** to inspect the same location using elevation samples.
+* **Map** opens by default when MapKit is enabled. Zoom in for street names, places and buildings where available. Switch to **Terrain** to inspect the same location using elevation samples.
+* **City** shows building walls and flat roofs as points coloured by height above ground. Drag the crosshair onto the footprint to see a listed or estimated height. Grey outlines indicate unknown heights. City uses a level ground plane and its own 100 m, 250 m, 500 m and 1 km ranges. It opens at 500 m. Map and Terrain retain their zoom.
 * The **3D compass ring** tilts with the ground, appearing flatter at low viewing angles. Ticks mark 5° of bearing and labels stay upright. The mint triangle marks the forward direction. The orange dot shows the target bearing from your location, even when you pan. Without a true heading, the view stays north-up.
 * **Terrain** draws individual points coloured by elevation, from indigo at the low end through green to orange at the high end. **Ground** is the estimated elevation at the center in metres. Taller windows show the local colour scale when the elevation span is at least 4 m. NAV loads extra ground around the window for turns and short pans. Low viewing angles cover more ground and may download more tiles. Longer pans load terrain after you release the drag.
 * Tap **Relief** in the lower left to exaggerate small height differences. **Auto** adapts to the elevation range. Choose **1×** for true scale or **2×, 5×, 10× or 20×** to amplify slopes. Exaggeration also magnifies errors. The numerical elevations and recorded hike statistics stay unchanged.
 * **Setup → Terrain → 3D smoothing** softens spikes in the point cloud for any terrain source. Choose **Off** (default), **Light** or **Strong**. The setting is saved and changes only the displayed shape. Strong can hide small ridges. Point colours, the Ground reading, 2D contours and saved hikes retain the original values.
+
+### City building data and cache
+
+**NAV → 3D → City** loads nearby buildings first, then requests a surrounding area at least 5 km across for panning. A low viewing angle or a wider range can increase downloads. **Partial coverage** means a source or some shapes could not be loaded or the display reached its point limit. Open **Setup → City → Retry missing city data** to try again.
+
+* Overture building heights and raised building parts take priority. For missing heights, NAV compares overlapping footprints before applying a GlobalBuildingAtlas estimate. Separate Atlas buildings can fill unmapped areas. Estimates may be inaccurate, especially for tall towers. No height is inferred from floor count.
+* The app requests public archive ranges from AWS and Source Cooperative without a token. The requests and local cache can reveal areas viewed. CITY keeps up to 512 MB of building data in a separate device cache. iOS can reclaim it. **Use cached buildings only** disables new building requests and leaves other providers unchanged. **Offline trail only** and Retrace disable all online layers, including CITY.
+* Data from [Overture Maps Foundation and © OpenStreetMap contributors](https://docs.overturemaps.org/attribution/) (ODbL). CITY uses [Overture inspection tiles](https://docs.overturemaps.org/examples/overture-tiles/) for development. Estimates use [GlobalBuildingAtlas LoD1, Zhu et al. (2025)](https://github.com/zhu-xlab/GlobalBuildingAtlas) via [Taylor Geospatial](https://source.coop/tge-labs/globalbuildingatlas-lod1). Its LoD1 models carry CC BY-NC 4.0 terms and some source footprints use ODbL. Review the source terms before distributing. The app matches footprints and samples points on device.
 
 ### Map alignment and terrain
 
@@ -68,7 +77,7 @@ Core Location fixes, saved tracks, bearings and terrain queries use WGS-84. Auto
 The iPhone map uses Apple MapKit for roads and places. Turn it off in Setup to isolate contours. Map and terrain requests can reveal the area being viewed to their providers. The app does not upload a trail file. Use **Offline trail only** to disable online layers before using Locate.
 
 * **Mapzen** is the default option without a token. It uses [Mapzen Terrain Tiles on AWS](https://registry.opendata.aws/terrain-tiles/) with [source credits](https://github.com/tilezen/joerd/blob/master/docs/attribution.md).
-* **Copernicus DEM** uses the public [GLO-90 surface model](https://registry.opendata.aws/copernicus-dem/) without a token. Choose it under **Setup → Terrain source**. In 3D, switch from **City** to **Terrain**. The [tiles](https://copernicus-dem-90m.s3.amazonaws.com/readme.html) cover one degree each and can be several MB. Samples are roughly 90 m apart and may include trees and buildings. Produced using Copernicus WorldDEM™-90 © DLR e.V. 2010–2014 and © Airbus Defence and Space GmbH 2014–2018 provided under COPERNICUS by the European Union and ESA, all rights reserved.
+* **Copernicus DEM** uses the public [GLO-90 surface model](https://registry.opendata.aws/copernicus-dem/) without a token. Choose it under **Setup → Terrain source**. In 3D, switch from **Map** to **Terrain**. The [tiles](https://copernicus-dem-90m.s3.amazonaws.com/readme.html) cover one degree each and can be several MB. Samples are roughly 90 m apart and may include trees and buildings. Produced using Copernicus WorldDEM™-90 © DLR e.V. 2010–2014 and © Airbus Defence and Space GmbH 2014–2018 provided under COPERNICUS by the European Union and ESA, all rights reserved.
 * **Cesium ion** uses Cesium World Terrain, asset 1. Choose it in Setup and enter a [read-only access token](https://ion.cesium.com/tokens) with assets:read permission limited to this asset. The app stores the token in the device Keychain. Never commit a token to the project. Remove it in Setup to return to Mapzen.
 * NAV reuses up to ten recent terrain grids in memory. It also caches public Mapzen and Copernicus tiles on the device (64 MB for Mapzen and 192 MB for Copernicus, seven days of reuse). Tile coordinates can reveal areas viewed. Authenticated Cesium data stays in memory. **Setup → Reload terrain** requests fresh data in 2D or Terrain. New areas need connectivity, and the system can evict cached files. There is no offline map pack. The terrain display interpolates existing elevation data, so a smaller range may not reveal finer detail. Elevation references vary by provider. Contours may differ from the phone’s altitude. Carry an independent map for hiking.
 
@@ -159,6 +168,15 @@ xcrun swiftc -parse-as-library Tricorder/{Instrument,DepthMap,PointCloud,PointCl
 ```
 
 Pass `--online` to `/tmp/nav-checks` to also test public Mapzen terrain at Mount Emei and Copernicus DEM at Chengdu Shuangliu, including the tile boundary at 104° E.
+
+To run the CITY checks with the same package as the app, build the macOS target and link the resulting Zstandard object. Pass `--online` to the check executable to fetch and reopen a 5 × 5 km Chengdu sample with downloads disabled on the second pass.
+
+```sh
+build=$(mktemp -d)
+xcodebuild -project Tricorder.xcodeproj -scheme Tricorder -configuration Debug -destination 'generic/platform=macOS' -derivedDataPath "$build" CODE_SIGNING_ALLOWED=NO build
+xcrun swiftc -parse-as-library -target "$(uname -m)-apple-macos14.0" -I "$build/SourcePackages/checkouts/zstd/lib" "$build/Build/Products/Debug/libzstd.o" Tricorder/{NavGeometry,CityData,CityAtlas,CityOverture,CityCloud}.swift Tests/CityChecks.swift -o "$build/city-checks"
+"$build/city-checks"
+```
 
 If the test host lacks a system AAC encoder, pass a one-second AAC .m4a file as the first argument to the sound checks.
 

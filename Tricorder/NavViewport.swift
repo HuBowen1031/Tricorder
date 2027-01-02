@@ -26,7 +26,7 @@ struct GroundDisplay: View {
         }
         .simultaneousGesture(MagnifyGesture().onEnded { value in
             let step = value.magnification > 1.12 ? -1 : value.magnification < 0.88 ? 1 : 0
-            if NavInstrument.ranges.indices.contains(nav.zoom + step) { nav.zoom += step }
+            nav.changeZoom(step)
         })
     }
 
@@ -36,15 +36,16 @@ struct GroundDisplay: View {
         let pitch = nav.tilt * GeoPoint.rad
         let focus = origin.map { drag == .zero ? $0 : p.draggedCenter(from: $0, translation: drag, pitch: pitch) }
         let frame = RoundedRectangle(cornerRadius: 8)
-        let showScale = !nav.cityView && size.height > 342 && (grid.map { $0.high - $0.low >= 4 } ?? false)
+        let showScale = !nav.mapLayerActive && size.height > 342 &&
+            (nav.cityActive || (grid.map { $0.high - $0.low >= 4 } ?? false))
         // In the short SKY window, leave room for the arrow inside the dial.
         let dialPadding = showScale ? 70 : min(39, max(0, size.height / 2 - 62))
         return ZStack {
             Color(red: 0.026, green: 0.024, blue: 0.074)
-            if let focus, nav.cityView {
-                CityPlot(nav: nav, focus: focus, distance: 1.25 * size.height * p.range / p.radius)
+            if let focus, nav.mapLayerActive {
+                MapKitPlot(nav: nav, focus: focus, distance: 1.25 * size.height * p.range / p.radius)
             } else {
-                GroundPlot(nav: nav, p: p, origin: focus, grid: grid)
+                GroundPlot(nav: nav, p: p, origin: focus, grid: nav.cityActive ? nil : grid)
             }
             if focus != nil {
                 ViewportCompass(heading: nav.rose, bearing: nav.bearing, pitch: pitch)
@@ -67,17 +68,16 @@ struct GroundDisplay: View {
             })
         .overlay(alignment: .top) {
             HStack(spacing: 4) {
-                if nav.showMap {
-                    HStack(spacing: 2) {
-                        layerButton("CITY", city: true)
-                        layerButton("TERRAIN", city: false)
-                    }.background { Capsule().fill(.black.opacity(0.87)).frame(height: 32) }
-                }
+                HStack(spacing: 0) {
+                    if nav.showMap { layerButton(.map) }
+                    layerButton(.terrain)
+                    layerButton(.city)
+                }.background { Capsule().fill(.black.opacity(0.87)).frame(height: 32) }
                 Spacer(minLength: 0)
                 Button { nav.recenter() } label: {
                     HStack(spacing: 4) {
                         Image(systemName: "location.fill").font(.system(size: 12))
-                        Text("CENTER")
+                        if size.width >= 272 { Text("CENTER") }
                     }
                     .padding(.horizontal, 10).frame(height: 32)
                     .foregroundStyle(.black)
@@ -89,7 +89,7 @@ struct GroundDisplay: View {
             .lineLimit(1).minimumScaleFactor(0.7)
         }
         .overlay(alignment: .top) {
-            if showScale, let grid {
+            if showScale, let grid = nav.cityActive ? nil : grid {
                 HStack(spacing: 6) {
                     Text(String(format: "%.0f m", grid.low))
                     LinearGradient(colors: (0...8).map { TerrainPalette.color(Double($0)/8) },
@@ -103,8 +103,30 @@ struct GroundDisplay: View {
                 .allowsHitTesting(false)
             }
         }
+        .overlay(alignment: .top) {
+            if showScale && nav.cityActive {
+                HStack(spacing:6) {
+                    Text("0 m")
+                    LinearGradient(colors:(0...16).map { TerrainPalette.color(sqrt(Double($0)/16)) },
+                                   startPoint:.leading,endPoint:.trailing)
+                        .frame(width:82,height:5).clipShape(Capsule())
+                    Text("200 m+ AGL")
+                }.font(.console(12)).foregroundStyle(Color.ice)
+                    .padding(.horizontal,8).padding(.vertical,4)
+                    .background(.black.opacity(0.82),in:Capsule()).padding(.top,46)
+                    .allowsHitTesting(false)
+            }
+        }
         .overlay(alignment: .bottom) {
-            if !nav.cityView, let grid {
+            if nav.cityActive, let focus, let cloud = nav.cityCloud, !cloud.points.isEmpty {
+                HStack(spacing:5) {
+                    Text(cloud.readout(at:focus)).foregroundStyle(Color.ice)
+                    Spacer(minLength:0)
+                    Text(nav.cityStatus.isEmpty ? "OVERTURE + GBA" : nav.cityStatus).foregroundStyle(Color.lilac)
+                }.font(.console(13)).lineLimit(1).minimumScaleFactor(0.7)
+                    .padding(7).background(.black.opacity(0.84),in:Capsule()).padding(6)
+                    .allowsHitTesting(false)
+            } else if !nav.mapLayerActive && !nav.cityActive, let grid {
                 HStack(spacing: 6) {
                     Button { choosingRelief = true } label: {
                         let factor = Int(nav.relief.factor(for: grid))
@@ -139,19 +161,20 @@ struct GroundDisplay: View {
         }
     }
 
-    private func layerButton(_ label: String, city: Bool) -> some View {
-        Button { nav.city = city } label: {
-            Text(label).padding(.horizontal, 10).frame(height: 30)
-                .foregroundStyle(nav.city == city ? .black : Color.ice)
-                .background(nav.city == city ? Color.iris : .clear, in: Capsule())
+    private func layerButton(_ layer: NavLayer) -> some View {
+        let selected = layer == .terrain ? !nav.mapLayerActive && !nav.cityActive : nav.layer == layer
+        return Button { nav.layer = layer } label: {
+            Text(layer.rawValue).padding(.horizontal, 8).frame(minWidth:44,minHeight:30)
+                .foregroundStyle(selected ? .black : Color.ice)
+                .background(selected ? Color.iris : .clear, in: Capsule())
                 .frame(minHeight: 44).contentShape(Rectangle())
-        }.accessibilityAddTraits(nav.city == city ? .isSelected : [])
+        }.accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
 // MapKit supplies street names and any available building geometry. Use the
 // same display datum for every overlay, keeping the archive in WGS-84.
-private struct CityPlot: View {
+private struct MapKitPlot: View {
     @ObservedObject var nav: NavInstrument
     let focus: GeoPoint
     let distance: Double

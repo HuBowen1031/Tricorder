@@ -84,7 +84,8 @@ struct NavView: View {
 
     private var header: some View {
         HStack(spacing: 6) {
-            Text(nav.retrace != nil ? "NAV  /  RETRACE" : nav.hike?.name ?? ("NAV / " + (nav.sky ? "SKY" : "GROUND")))
+            let page = nav.sky ? "SKY" : (nav.cityActive ? "CITY" : "GROUND")
+            Text(nav.retrace != nil ? "NAV  /  RETRACE" : nav.hike?.name ?? ("NAV / " + page))
                 .truncationMode(.tail)
                 .foregroundStyle(Color.apricot).font(.console(compact ? 17 : 20))
             Spacer(minLength: 2)
@@ -142,8 +143,10 @@ struct NavView: View {
                         let offset = fix.point.vector(to: focus)
                         Text("VIEW  " + NavPrint.length(offset.meters) + "  " + NavPrint.angle(offset.bearing) + " T")
                             .foregroundStyle(Color.apricot)
-                    } else if nav.cityView {
-                        Text("CITY  •  DRAG TO EXPLORE")
+                    } else if nav.mapLayerActive {
+                        Text("MAP  •  DRAG TO EXPLORE")
+                    } else if nav.cityActive {
+                        Text(nav.cityStatus.isEmpty ? "CITY  •  DRAG TO EXPLORE" : nav.cityStatus)
                     } else if !nav.terrainStatus.isEmpty {
                         Text(nav.terrainStatus)
                     } else if let terrain = nav.terrain {
@@ -183,8 +186,8 @@ struct NavView: View {
     private var controls: some View {
         HStack(spacing:6) {
             ForEach([-1,1], id: \.self) { step in
-                let valid = NavInstrument.ranges.indices.contains(nav.zoom+step)
-                Button { if valid { nav.zoom += step } } label: {
+                let valid = nav.canZoom(step)
+                Button { nav.changeZoom(step) } label: {
                     Image(systemName: step < 0 ? "plus" : "minus").font(.system(size:17,weight:.bold))
                         .frame(width:44).frame(maxHeight:.infinity).background(Color.iris,in:Capsule())
                 }.accessibilityLabel(step < 0 ? "Zoom in" : "Zoom out").disabled(!valid).opacity(valid ? 1 : 0.4)
@@ -368,7 +371,7 @@ private struct NavSetup: View {
                         Text("The dashed line points straight to the target. Use Hikes → Retrace to follow a recorded path.")
                     }
                     if !nav.localOnly {
-                        section("BASEMAP   /   2D + CITY")
+                        section("MAPKIT   /   2D + MAP")
                         Toggle("MapKit roads and places",isOn:$nav.showMap)
                         if nav.showMap {
                             Picker("Map coordinates",selection:$nav.datum) {
@@ -378,6 +381,20 @@ private struct NavSetup: View {
                         }
                         Text("3D viewing angle  •  \(Int(nav.tilt))°")
                         Slider(value:$nav.tilt, in:20...80)
+                        section("CITY   /   BUILDINGS")
+                        Text("Heights above ground use Overture Maps first, then GlobalBuildingAtlas estimates. Grey outlines have no height. The ground plane is level. Heights can differ from actual buildings.")
+                        Text("CITY downloads building data around the view from AWS and Source Cooperative. Up to 512 MB stays in the device cache. Cached areas can reveal places viewed.")
+                        Toggle("Use cached buildings only", isOn:$nav.cachedBuildingsOnly)
+                        Text("This stops CITY downloads. MapKit and terrain have separate settings.")
+                        if nav.cityActive {
+                            if let cloud = nav.cityCloud {
+                                Text("Loaded shapes  •  \(cloud.listed) listed  •  \(cloud.estimated) estimated  •  \(cloud.outlines) outlines")
+                            }
+                            if !nav.cityStatus.isEmpty { Text(nav.cityStatus).foregroundStyle(Color.apricot) }
+                            if !nav.cachedBuildingsOnly { Button("Retry missing city data") { nav.retryCity() } }
+                        }
+                        Link("Overture Maps • © OpenStreetMap contributors and others (ODbL)", destination: URL(string:"https://docs.overturemaps.org/attribution/")!)
+                        Link("GlobalBuildingAtlas • Zhu et al. (2025) via Taylor Geospatial • CC BY-NC 4.0 and ODbL", destination: URL(string:"https://github.com/zhu-xlab/GlobalBuildingAtlas")!)
                         section("TERRAIN")
                         HStack {
                             Text("Terrain source")
@@ -398,7 +415,7 @@ private struct NavSetup: View {
                                 Link("Mapzen Terrain Tiles • sources and credits",destination:URL(string:"https://github.com/tilezen/joerd/blob/master/docs/attribution.md")!)
                             }
                             if !nav.terrainStatus.isEmpty { Text(nav.terrainStatus).foregroundStyle(Color.melon) }
-                            Button("Reload terrain") { nav.reload(refresh: true) }.disabled(nav.cityView)
+                            Button("Reload terrain") { nav.reload(refresh: true) }.disabled(nav.mapLayerActive || nav.cityActive)
                             Text("3D smoothing")
                             Picker("3D smoothing", selection: $nav.smoothing) {
                                 ForEach(TerrainSmoothing.allCases, id: \.self) { Text($0.rawValue).tag($0) }

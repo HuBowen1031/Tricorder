@@ -111,7 +111,9 @@ struct GroundPlot: View {
                 if let origin {
                     let delta = grid?.origin.relative(to: origin) ?? .zero
                     let base = grid.flatMap { $0.height(-delta, using: display) ?? $0.height(.zero, using: display) } ?? 0
-                    if let grid {
+                    if nav.cityActive, let city = nav.cityCloud {
+                        city.draw(&ground, projection:p, focus:origin, pitch:angle)
+                    } else if let grid {
                         if cloud {
                             drawPoints(&ground, grid: grid, display: display ?? grid.heights, delta: delta, base: base, p: p, pitch: angle, gain: gain)
                         } else {
@@ -236,7 +238,13 @@ struct GroundPlot: View {
                              at: CGPoint(x:center.x+radius*0.66,y:center.y+radius*0.54), tint:.ice, font:12) }
                 }
             }.allowsHitTesting(false)
-            if origin == nil || (cloud && (grid == nil || !nav.enabled)) {
+            if nav.cityActive, nav.enabled, origin != nil, nav.cityCloud?.points.isEmpty != false {
+                Button { nav.retryCity() } label: {
+                    Text(nav.cityStatus.isEmpty ? nav.status : nav.cityStatus)
+                        .font(.console(16)).foregroundStyle(Color.apricot)
+                        .padding(8).background(.black.opacity(0.85),in:Capsule())
+                }.buttonStyle(.plain).offset(y:-24).accessibilityHint("Retry loading nearby buildings")
+            } else if origin == nil || (cloud && !nav.cityActive && (grid == nil || !nav.enabled)) {
                 Text(origin == nil || !nav.enabled ? (nav.enabled ? nav.status : "TAP LOCATE") :
                      !current ? nav.status : nav.terrainStatus == "LOADING" ? "LOADING TERRAIN" : "NO TERRAIN  •  OPEN SETUP")
                     .font(.console(16)).foregroundStyle(Color.lilac)

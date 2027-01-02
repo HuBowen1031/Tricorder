@@ -60,7 +60,20 @@ final class NavInstrument: NSObject, ObservableObject, @preconcurrency CLLocatio
             if threeD != oldValue { refreshViewport() }
         }
     }
-    @Published var city = true { didSet { refreshViewport() } }
+    @Published var layer: NavLayer = .map { didSet { if layer != oldValue { refreshViewport() } } }
+    @Published var cachedBuildingsOnly = UserDefaults.standard.bool(forKey:"nav.cachedBuildingsOnly") {
+        didSet {
+            UserDefaults.standard.set(cachedBuildingsOnly, forKey:"nav.cachedBuildingsOnly")
+            cancelCity()
+            retryCity()
+        }
+    }
+    @Published private(set) var cityZoom = 2
+    @Published private(set) var cityCloud: CityCloud?
+    @Published private(set) var cityStatus = ""
+    private var cityTask: Task<Void, Never>?
+    private var cityDistrict: CityDistrict?
+    private var cityRequest: (point: GeoPoint, range: Double, extent: Double)?
     @Published private(set) var inspectionCenter: GeoPoint?
     @Published var magnetic = false
     @Published var settings = false
@@ -134,13 +147,24 @@ final class NavInstrument: NSObject, ObservableObject, @preconcurrency CLLocatio
     var localOnly: Bool { offline || retrace != nil }
     var hike: Hike? { archive.selected }
     var canMark: Bool { archiveReady && current && retrace == nil && hike?.finished != true }
-    var range: Double { Self.ranges[zoom] }
+    var range: Double { Self.ranges[cityActive ? cityZoom : zoom] }
+
+    func canZoom(_ step: Int) -> Bool {
+        cityActive ? (0...3).contains(cityZoom + step) : Self.ranges.indices.contains(zoom + step)
+    }
+
+    func changeZoom(_ step: Int) {
+        guard canZoom(step) else { return }
+        if cityActive { cityZoom += step; loadCity() }
+        else { zoom += step }
+    }
     var chinaMap: Bool { showMap && (datum == .gcj || (datum == .auto && mainland)) }
     var heading: Double? { magnetic ? magHeading : trueHeading }
     var fixedNorth: Bool { localOnly && northUp }
     var rotation: Double { fixedNorth ? 0 : trueHeading ?? 0 }
     var in3D: Bool { threeD && !localOnly }
-    var cityView: Bool { in3D && showMap && city }
+    var mapLayerActive: Bool { in3D && showMap && layer == .map }
+    var cityActive: Bool { in3D && layer == .city }
 
     // A detached camera never changes the fix used for tracking or guidance.
     func inspect(_ point: GeoPoint) {
@@ -271,6 +295,7 @@ final class NavInstrument: NSObject, ObservableObject, @preconcurrency CLLocatio
             if enabled { request() }
         } else {
             expiry?.cancel()
+            cancelCity()
             terrainTask?.cancel()
             requested = nil
             if geocoder?.isGeocoding == true { regionFix = nil; geocoder?.cancelGeocode() }
@@ -292,6 +317,7 @@ final class NavInstrument: NSObject, ObservableObject, @preconcurrency CLLocatio
             status = "ALLOW LOCATION"
             manager.requestWhenInUseAuthorization()
         case .restricted, .denied:
+            cancelCity()
             status = "LOCATION OFF"
             inspectionCenter = nil
             enabled = false
@@ -513,6 +539,7 @@ final class NavInstrument: NSObject, ObservableObject, @preconcurrency CLLocatio
 
     private func refreshLayers() {
         if localOnly {
+            cancelCity()
             geocoder?.cancelGeocode()
             geocoder = nil
             regionFix = nil
@@ -547,15 +574,80 @@ final class NavInstrument: NSObject, ObservableObject, @preconcurrency CLLocatio
     }
 
     private func refreshViewport() {
-        if cityView {
+        if !cityActive { cancelCity() }
+        if mapLayerActive || cityActive {
             terrainTask?.cancel()
             requested = nil
             terrainStatus = ""
+            if cityActive { loadCity() }
         } else { loadTerrain() }
     }
 
+    private func cancelCity() {
+        cityTask?.cancel()
+        cityTask = nil
+        cityRequest = nil
+        cityCloud = nil
+        cityStatus = ""
+    }
+
+    func retryCity() {
+        cityRequest = nil
+        cityDistrict = nil
+        loadCity()
+    }
+
+    private func loadCity() {
+        guard cityActive, visible, current, let center = mapCenter, terrainWindow != .zero else { return }
+        let coverage = TerrainCoverage.cloud(size:terrainWindow, pitch:tilt * GeoPoint.rad)
+        let extent = min(4500,range * coverage.halfSpan)
+        if let old = cityRequest, old.range == range, old.extent >= extent,
+           old.point.vector(to:center).meters < range*0.38 { return }
+        cityTask?.cancel()
+        cityRequest = (center,range,extent)
+        let radius = max(2500,extent + range + 400)
+        let store: CityStore = cachedBuildingsOnly ? .local : .shared
+        let previous = cityDistrict
+        let available = previous.map { $0.area.radius - $0.area.center.vector(to:center).meters } ?? 0
+        if let cloud = cityCloud, cloud.origin.vector(to:center).meters > extent { cityCloud = nil }
+        cityStatus = "LOADING CITY"
+        cityTask = Task { [weak self, range] in
+            do {
+                try await Task.sleep(for:.milliseconds(120))
+                // Show nearby blocks first. The wider district is retained for pans and zooms.
+                let needed = extent + range*0.45
+                var stages = [Double]()
+                if available >= needed { stages = [0] }
+                else {
+                    if available >= range { stages.append(0) }
+                    else if self?.cityCloud == nil { stages.append(min(1000,range*1.4)) }
+                    stages.append(radius)
+                }
+                for (i, size) in stages.enumerated() {
+                    let district: CityDistrict
+                    if size == 0, let previous { district = previous }
+                    else { district = try await CityDistrict.load(CityArea(center:center,radius:size),store:store) }
+                    try Task.checkCancellation()
+                    let cloud = try await CityCloud.sample(district,center:center,range:range,extent:extent)
+                    try Task.checkCancellation()
+                    guard let self, self.cityActive else { return }
+                    let final = i == stages.count - 1
+                    if final && size > 0 && !district.buildings.isEmpty { self.cityDistrict = district }
+                    if !cloud.points.isEmpty || final { self.cityCloud = cloud }
+                    if !final { self.cityStatus = "LOADING AREA" }
+                    else if cloud.points.isEmpty { self.cityStatus = district.partial ? (self.cachedBuildingsOnly ? "AREA NOT CACHED" : "CITY UNAVAILABLE") : "NO BUILDINGS" }
+                    else if district.partial || cloud.limited { self.cityStatus = "PARTIAL COVERAGE" }
+                    else { self.cityStatus = self.cachedBuildingsOnly ? "CACHED CITY" : "" }
+                }
+            } catch {
+                if !Task.isCancelled { self?.cityStatus = "CITY UNAVAILABLE" }
+            }
+        }
+    }
+
     private func loadTerrain(refresh: Bool = false) {
-        guard !localOnly, !cityView, source != .off, visible, current, let center = mapCenter else { return }
+        if cityActive { loadCity(); return }
+        guard !localOnly, !mapLayerActive, source != .off, visible, current, let center = mapCenter else { return }
         guard !in3D || terrainWindow != .zero else { return }
         let coverage: TerrainCoverage = in3D ? .cloud(size: terrainWindow, pitch: tilt * GeoPoint.rad) : .map
         if let grid = terrain, grid.coverage.includes(coverage),
